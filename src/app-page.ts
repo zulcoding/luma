@@ -1356,7 +1356,7 @@ function replyWithPlan(thread,prompt){
     .filter(function(m){return (m.role==="user"||m.role==="luma")&&m.text;})
     .slice(-12)
     .map(function(m){return{role:m.role==="user"?"user":"assistant",
-      content:m.text.replace(/(?:\x60\x60\x60|~~~|~~)luma-action[\s\S]*?(?:\x60\x60\x60|~~~|~~)/g,"").trim()};})
+      content:m.text.replace(/(?:\\x60\\x60\\x60|~~~|~~)luma-action[\\s\\S]*?(?:\\x60\\x60\\x60|~~~|~~)/g,"").trim()};})
     .filter(function(m){return m.content;});
   var brainDone=false,brainText=null;
   var brainPromise=fetch("/api/chat",{method:"POST",
@@ -1371,7 +1371,7 @@ function replyWithPlan(thread,prompt){
       var text=brainText||(plan.reply+"\\n\\n(Brain belum terhubung — jawaban simulasi.)");
       /* Brain actions: luma-action block (full Step 3 set via the
          shared executor; destructive shows the confirm card). */
-      var am=text.match(/(?:\x60\x60\x60|~~~|~~)luma-action\s*(\{[\s\S]*?\})\s*(?:\x60\x60\x60|~~~|~~)/)||text.match(/luma-action\s*(\{[\s\S]*?\})\s*$/);
+      var am=text.match(/(?:\\x60\\x60\\x60|~~~|~~)luma-action\\s*(\\{[\\s\\S]*?\\})\\s*(?:\\x60\\x60\\x60|~~~|~~)/)||text.match(/luma-action\\s*(\\{[\\s\\S]*?\\})\\s*$/);
       if(am){
         text=text.replace(am[0],"").trim();
         var act=null;
@@ -1440,7 +1440,7 @@ function handleCommand(thread,text){
     save();render();scrollChatBottom();
     return true;
   }
-  var del=trimmed.match(/^hapus thread\s+(.+)$/i);
+  var del=trimmed.match(/^hapus thread\\s+(.+)$/i);
   if(del){
     executeWorkspaceAction({action:"delete_thread",actor:"user",
       params:{threadName:del[1].trim()}}).then(function(result){
@@ -1450,7 +1450,7 @@ function handleCommand(thread,text){
     });
     return true;
   }
-  var pin=trimmed.match(/^(pin|sematkan|unpin|lepas pin) thread\s+(.+)$/i);
+  var pin=trimmed.match(/^(pin|sematkan|unpin|lepas pin) thread\\s+(.+)$/i);
   if(pin){
     var unpin=/unpin|lepas/i.test(pin[1]);
     executeWorkspaceAction({action:unpin?"unpin_thread":"pin_thread",

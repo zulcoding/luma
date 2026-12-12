@@ -18,3 +18,8 @@ describe("client page scripts parse", () => {
     });
   }
 });
+
+test("brain action regex keeps backslash escapes in served page", () => {
+  expect(APP_PAGE_HTML).toContain("luma-action\\s*");
+  expect(APP_PAGE_HTML).toContain("hapus thread\\s+");
+});
