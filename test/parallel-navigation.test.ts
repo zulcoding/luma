@@ -233,6 +233,10 @@ describe("client live-agent + navigation markers", () => {
     ]) {
       expect(APP_PAGE_HTML).toContain(marker);
     }
+    // Bottom nav (Chat/Riwayat/Tugas/Pengaturan) must be visible on
+    // desktop too, not only <=767px — otherwise Tugas is unreachable.
+    expect(APP_PAGE_HTML).toContain("#bottom-nav{display:flex");
+    expect(APP_PAGE_HTML).not.toContain("#bottom-nav{display:none");
     // Escapes survive the template literal (served regex is \s, not s).
     expect(APP_PAGE_HTML).toContain("buka thread\\s+");
     expect(APP_PAGE_HTML).toContain("buka space\\s+");

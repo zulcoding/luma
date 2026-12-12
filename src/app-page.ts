@@ -273,8 +273,8 @@ html[data-theme="light"] #orb{background:#171717;color:#f6f6f6;border-color:#171
 #orb .l{font-size:15px;font-weight:700;line-height:1.1;font-family:"Plus Jakarta Sans",sans-serif}
 #orb .dot{position:absolute;top:3px;right:3px;width:10px;height:10px;border-radius:50%;background:#f6f6f6;animation:pulse 1.2s infinite}
 /* ---------- bottom nav / modal / toast ---------- */
-#bottom-nav{display:none;flex:none;border-top:1px solid var(--border);background:var(--sidebar);padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
-#bottom-nav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--muted);padding:6px 0;border-radius:10px;position:relative}
+#bottom-nav{display:flex;flex:none;justify-content:center;gap:4px;border-top:1px solid var(--border);background:var(--sidebar);padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
+#bottom-nav button{flex:0 1 140px;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--muted);padding:6px 0;border-radius:10px;position:relative}
 #bottom-nav button.active{color:var(--text);font-weight:600}
 #bottom-nav svg{width:21px;height:21px}
 #bottom-nav .nb-badge{position:absolute;top:2px;right:calc(50% - 19px);background:var(--accent);color:var(--on-accent);font-size:10px;font-weight:700;border-radius:999px;min-width:17px;height:17px;display:flex;align-items:center;justify-content:center;padding:0 4px}
