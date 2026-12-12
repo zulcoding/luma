@@ -1,0 +1,924 @@
+/**
+ * Luma full-Live voice relay — WebSocket server (Bun).
+ *
+ * - Validates the Origin header against ALLOWED_ORIGINS (exact match)
+ *   before accepting the upgrade; unauthorized connections get HTTP 403.
+ * - Client protocol: JSON control messages (session.start / session.stop
+ *   / ping) + binary PCM16 16 kHz microphone frames. See src/contract.ts.
+ * - Emits JSON status / transcript / interrupted / turn.complete / error
+ *   messages plus binary PCM16 24 kHz frames of Luma's spoken replies;
+ *   user-facing text is Bahasa Indonesia. Transcript content and
+ *   credentials are never logged.
+ * - Client disconnect or session.stop closes the upstream session
+ *   cleanly; sessions are tracked and counted, never leaked. An
+ *   upstream GoAway is logged and closed cleanly the same way
+ *   (session resumption is not implemented yet).
+ */
+
+import {
+  isAllowedOrigin,
+  mapUpstreamTurn,
+  parseAllowedOrigins,
+  parseClientMessage,
+  ProtocolError,
+  SessionStateMachine,
+  type ServerMessage,
+} from "./contract.ts";
+import type {
+  UpstreamConnector,
+  UpstreamSession,
+  UpstreamToolCall,
+  UpstreamToolResult,
+} from "./upstream.ts";
+import { APP_PAGE_HTML } from "./app-page.ts";
+import { TEST_PAGE_HTML } from "./test-page.ts";
+import { createAuthGate } from "./auth.ts";
+import { AgentManager } from "./agent.ts";
+import { randomUUID } from "node:crypto";
+
+/** 16 kHz mono PCM16 = 32,000 bytes/sec; cap a single frame at ~4 s. */
+export const MAX_AUDIO_FRAME_BYTES = 128 * 1024;
+
+export interface RelayServerOptions {
+  port?: number;
+  hostname?: string;
+  /** Comma-separated string or list; exact-match Origin allowlist. */
+  allowedOrigins: string | readonly string[];
+  upstream: UpstreamConnector;
+  /** Injectable logger (session counts only — never transcript/keys). */
+  log?: (line: string) => void;
+  /** Access-gate password; default env LUMA_ACCESS_PASSWORD. Unset =
+   * gate disabled (healthz gate:"not_configured"), agent spawn off. */
+  accessPassword?: string;
+  /** Agent runner override ("pi" | "mock"); default env AGENT_RUNNER. */
+  agentRunner?: string;
+}
+
+export interface RelayStats {
+  started: number;
+  stopped: number;
+  active: number;
+}
+
+interface SessionData {
+  id: number;
+  machine: SessionStateMachine;
+  startedAtMs: number;
+  upstream: UpstreamSession | null;
+  upstreamClosePromise: Promise<void> | null;
+  /** Voice-debugging counters (counts only — never content/keys). */
+  audioChunksIn: number;
+  audioBytesIn: number;
+  /** Peak absolute PCM16 sample seen from the mic (0..32768). */
+  micPeak: number;
+  turnsOut: number;
+  audioFramesOut: number;
+  /** Voice actions awaiting client action.result, by requestId. */
+  pendingActions: Map<
+    string,
+    {
+      resolve: (r: {
+        ok: boolean;
+        summary?: string;
+        entityId?: string;
+        reason?: string;
+      }) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >;
+  /** Agent event subscriptions to drop when the socket closes. */
+  agentUnsubs: Set<() => void>;
+}
+
+export interface RelayServer {
+  port: number;
+  hostname: string;
+  stats: () => RelayStats;
+  stop: () => Promise<void>;
+}
+
+export function createRelayServer(options: RelayServerOptions): RelayServer {
+  const log = options.log ?? ((line: string) => console.log(line));
+  const allowedOrigins = parseAllowedOrigins(options.allowedOrigins);
+  const gate = createAuthGate(
+    options.accessPassword ?? process.env.LUMA_ACCESS_PASSWORD,
+    log,
+  );
+  const agents = new AgentManager({ log, runner: options.agentRunner });
+  const sessions = new Set<SessionData>();
+  let nextId = 1;
+  let startedCount = 0;
+  let stoppedCount = 0;
+
+  function send(ws: { send: (data: string) => void }, message: ServerMessage) {
+    try {
+      ws.send(JSON.stringify(message));
+    } catch {
+      // Socket already gone; the close handler does the cleanup.
+    }
+  }
+
+  /** Luma spoken audio: binary PCM16 24 kHz frame to the client. */
+  function sendAudio(
+    ws: { send: (data: Uint8Array) => void },
+    chunk: Uint8Array,
+  ) {
+    try {
+      ws.send(chunk);
+    } catch {
+      // Socket already gone; the close handler does the cleanup.
+    }
+  }
+
+  function sendError(
+    ws: { send: (data: string) => void },
+    code: string,
+    message: string,
+  ) {
+    send(ws, { type: "error", code, message });
+  }
+
+  /** Idempotent upstream close; safe to call from stop + close paths. */
+  function closeUpstream(session: SessionData): Promise<void> {
+    if (!session.upstreamClosePromise) {
+      const upstream = session.upstream;
+      session.upstream = null;
+      session.upstreamClosePromise = upstream
+        ? upstream.close().catch(() => {})
+        : Promise.resolve();
+    }
+    return session.upstreamClosePromise;
+  }
+
+  /**
+   * Moves a session toward closed from any non-terminal state, closing
+   * the upstream exactly once. Returns false if already closed.
+   */
+  async function beginClose(session: SessionData): Promise<boolean> {
+    if (session.machine.state === "closed") return false;
+    if (session.machine.state !== "closing") {
+      session.machine.transition("closing");
+    }
+    await closeUpstream(session);
+    return true;
+  }
+
+  function finalizeClose(session: SessionData) {
+    if (session.machine.state === "closing") {
+      session.machine.transition("closed");
+    }
+    if (sessions.delete(session)) {
+      stoppedCount += 1;
+      log(
+        `[relay] session ${session.id} stopped (started=${startedCount} stopped=${stoppedCount} active=${sessions.size}) ` +
+          `audioChunksIn=${session.audioChunksIn} audioBytesIn=${session.audioBytesIn} micPeak=${session.micPeak} ` +
+          `turnsOut=${session.turnsOut} audioFramesOut=${session.audioFramesOut}`,
+      );
+    }
+  }
+
+  /** Resolve every pending voice action as failed (socket going away). */
+  function failPendingActions(session: SessionData, reason: string) {
+    for (const [requestId, pending] of session.pendingActions) {
+      clearTimeout(pending.timer);
+      pending.resolve({ ok: false, reason });
+      session.pendingActions.delete(requestId);
+    }
+  }
+
+  /**
+   * Voice tool calls from Gemini Live (function calling). spawn_agent
+   * starts a Pi agent through the same manager as /api/agent and
+   * returns immediately so Luma can confirm by voice; completion is
+   * pushed to the client (agent.done) and, if the call is still
+   * active, injected into the Live session for a spoken report.
+   * create_thread/rename_thread are forwarded to the client for
+   * execution (actor "voice") and await action.result (15 s cap).
+   */
+  async function handleVoiceToolCall(
+    ws: { send: (data: string) => void },
+    session: SessionData,
+    call: UpstreamToolCall,
+  ): Promise<UpstreamToolResult> {
+    const argText = (key: string): string =>
+      typeof call.args[key] === "string" ? (call.args[key] as string).trim() : "";
+
+    if (call.name === "spawn_agent") {
+      const task = (argText("task") || argText("brief").slice(0, 120)).slice(0, 120);
+      const brief = argText("brief") || argText("task");
+      if (!task || !brief) {
+        return {
+          status: "gagal",
+          pesan: "Tugasnya kosong. Minta pengguna menjelaskan tugasnya.",
+        };
+      }
+      if (!gate.configured) {
+        // Same rule as /api/agent: never spawn on an ungated app.
+        return {
+          status: "gagal",
+          pesan:
+            "Gerbang akses belum diatur di server, agen belum bisa dijalankan.",
+        };
+      }
+      const spawned = agents.spawn({ task, brief: brief.slice(0, 4000) });
+      if ("error" in spawned) {
+        return {
+          status: "penuh",
+          pesan: "Agen sedang penuh, maksimal dua tugas bersamaan. Coba lagi sebentar.",
+        };
+      }
+      const agentId = spawned.agentId;
+      log(`[relay] session ${session.id} voice spawn_agent agent=${agentId}`);
+      send(ws, { type: "agent.started", agentId, task });
+      let notified = false;
+      const unsub = agents.subscribe(agentId, (event) => {
+        if (event.type !== "done" || notified) return;
+        notified = true;
+        const info = agents.get(agentId);
+        const status =
+          event.status === "selesai" || event.status === "dihentikan"
+            ? event.status
+            : "gagal";
+        const result = info?.result ?? event.result;
+        const error = info?.error ?? event.error;
+        // Delivered whenever the socket is still open (send() is
+        // fail-safe); spoken report only while the call is active.
+        send(ws, { type: "agent.done", agentId, status, result, error });
+        if (session.machine.state === "active" && session.upstream?.sendText) {
+          const detail = (result ?? error ?? "tanpa hasil teks").slice(0, 1500);
+          session.upstream.sendText(
+            status === "selesai"
+              ? `Catatan sistem: tugas agen "${task}" sudah selesai. Hasilnya: ${detail} ` +
+                  "Sampaikan ringkasan hasil itu kepada pengguna dengan singkat dalam Bahasa Indonesia sekarang."
+              : `Catatan sistem: tugas agen "${task}" ${status}. Keterangan: ${detail} ` +
+                  "Beritahu pengguna dengan singkat dalam Bahasa Indonesia sekarang.",
+          );
+        }
+        session.agentUnsubs.delete(unsub);
+        unsub();
+      });
+      if (unsub) session.agentUnsubs.add(unsub);
+      return {
+        status: "dimulai",
+        agentId,
+        pesan: `Tugas "${task}" dimulai dan sedang dikerjakan agen. Hasilnya muncul di thread.`,
+      };
+    }
+
+    if (call.name === "create_thread" || call.name === "rename_thread") {
+      const title = argText("title").slice(0, 80);
+      if (!title) {
+        return { status: "gagal", pesan: "Judul thread kosong." };
+      }
+      const requestId = randomUUID();
+      const result = await new Promise<{
+        ok: boolean;
+        summary?: string;
+        entityId?: string;
+        reason?: string;
+      }>((resolve) => {
+        const timer = setTimeout(() => {
+          session.pendingActions.delete(requestId);
+          resolve({ ok: false, reason: "timeout" });
+        }, 15_000);
+        session.pendingActions.set(requestId, { resolve, timer });
+        send(ws, {
+          type: "action",
+          action: {
+            action: call.name,
+            requestId,
+            actor: "voice",
+            params: { title },
+          },
+        });
+      });
+      log(
+        `[relay] session ${session.id} voice ${call.name} ok=${result.ok}` +
+          (result.reason ? ` reason=${result.reason}` : ""),
+      );
+      return result.ok
+        ? {
+            status: "selesai",
+            pesan: result.summary ?? "Selesai.",
+            ...(result.entityId ? { entityId: result.entityId } : {}),
+          }
+        : {
+            status: "gagal",
+            pesan:
+              result.reason === "timeout"
+                ? "Aplikasi tidak merespons. Coba lagi sebentar."
+                : (result.summary ?? "Aksi gagal dijalankan."),
+          };
+    }
+
+    return { status: "gagal", pesan: "Alat tidak dikenal." };
+  }
+
+  const server = Bun.serve({
+    port: options.port ?? 8787,
+    hostname: options.hostname ?? "127.0.0.1",
+
+    fetch(req, srv) {
+      const url = new URL(req.url);
+
+      if (url.pathname === "/healthz") {
+        return Response.json({
+          ok: true,
+          activeSessions: sessions.size,
+          upstream: options.upstream.name,
+          brain: process.env.NINEROUTER_API_KEY ? "configured" : "not_configured",
+          brainModel: process.env.BRAIN_MODEL ?? "glm/glm-5.3-flash",
+          gate: gate.configured ? "configured" : "not_configured",
+          agentsActive: agents.activeCount,
+        });
+      }
+
+      // Access gate (CONTRACTS.md section 1). Login/status/logout are
+      // reachable unauthenticated; everything else API/WS is guarded.
+      if (req.method === "POST" && url.pathname === "/api/login") {
+        return gate.login(req, srv.requestIP(req)?.address);
+      }
+      if (req.method === "POST" && url.pathname === "/api/logout") {
+        return gate.logout(req);
+      }
+      if (req.method === "GET" && url.pathname === "/api/auth/status") {
+        return gate.status(req);
+      }
+
+      // Pi agent spawn (CONTRACTS.md section 2). Requires login AND a
+      // configured gate: never spawn agents on a public ungated app.
+      if (url.pathname === "/api/agent" || url.pathname.startsWith("/api/agent/")) {
+        if (!gate.configured) {
+          return Response.json({ error: "gerbang_belum_siap" }, { status: 503 });
+        }
+        if (!gate.isAuthed(req)) {
+          return Response.json({ error: "belum_login" }, { status: 401 });
+        }
+        const origin = req.headers.get("origin");
+        if (origin && !isAllowedOrigin(origin, allowedOrigins)) {
+          return Response.json(
+            { error: "origin_tidak_diizinkan" },
+            { status: 403 },
+          );
+        }
+        return handleAgent(req, url);
+      }
+
+      async function handleAgent(req: Request, url: URL): Promise<Response> {
+        if (req.method === "POST" && url.pathname === "/api/agent") {
+          let body: { task?: unknown; brief?: unknown; snapshot?: unknown };
+          try {
+            body = (await req.json()) as typeof body;
+          } catch {
+            return Response.json({ error: "json_tidak_valid" }, { status: 400 });
+          }
+          const task = typeof body.task === "string" ? body.task.trim() : "";
+          if (!task) {
+            return Response.json({ error: "tugas_kosong" }, { status: 400 });
+          }
+          const spawned = agents.spawn({
+            task,
+            brief: typeof body.brief === "string" ? body.brief : undefined,
+            snapshot: body.snapshot,
+          });
+          if ("error" in spawned) {
+            return Response.json({ error: spawned.error }, { status: 429 });
+          }
+          return Response.json(
+            { agentId: spawned.agentId, status: "menunggu" },
+            { status: 202 },
+          );
+        }
+        const match = url.pathname.match(
+          /^\/api\/agent\/([\w-]+)(\/events|\/stop|\/action-result)?$/,
+        );
+        if (!match) {
+          return Response.json({ error: "tidak_ditemukan" }, { status: 404 });
+        }
+        const [, agentId, sub] = match as unknown as [string, string, string?];
+        if (req.method === "GET" && !sub) {
+          const info = agents.get(agentId);
+          if (!info) {
+            return Response.json({ error: "tidak_ditemukan" }, { status: 404 });
+          }
+          return Response.json(info);
+        }
+        if (req.method === "GET" && sub === "/events") {
+          if (!agents.get(agentId)) {
+            return Response.json({ error: "tidak_ditemukan" }, { status: 404 });
+          }
+          const encoder = new TextEncoder();
+          let unsub: (() => void) | null = null;
+          let keepalive: ReturnType<typeof setInterval> | undefined;
+          const stream = new ReadableStream({
+            start(controller) {
+              const send = (chunk: string) => {
+                try {
+                  controller.enqueue(encoder.encode(chunk));
+                } catch {}
+              };
+              unsub = agents.subscribe(agentId, (event) => {
+                send(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
+                if (event.type === "done") {
+                  if (keepalive) clearInterval(keepalive);
+                  try {
+                    controller.close();
+                  } catch {}
+                }
+              });
+              keepalive = setInterval(() => send(": keepalive\n\n"), 15_000);
+            },
+            cancel() {
+              if (keepalive) clearInterval(keepalive);
+              unsub?.();
+            },
+          });
+          return new Response(stream, {
+            headers: {
+              "content-type": "text/event-stream",
+              "cache-control": "no-cache",
+              connection: "keep-alive",
+            },
+          });
+        }
+        if (req.method === "POST" && sub === "/stop") {
+          if (!agents.stop(agentId)) {
+            return Response.json({ error: "tidak_ditemukan" }, { status: 404 });
+          }
+          return Response.json({ ok: true });
+        }
+        if (req.method === "POST" && sub === "/action-result") {
+          let body: {
+            requestId?: unknown;
+            ok?: unknown;
+            entityId?: string;
+            summary?: string;
+            reason?: string;
+            data?: unknown;
+          };
+          try {
+            body = (await req.json()) as typeof body;
+          } catch {
+            return Response.json({ error: "json_tidak_valid" }, { status: 400 });
+          }
+          if (typeof body.requestId !== "string") {
+            return Response.json({ error: "request_id_kosong" }, { status: 400 });
+          }
+          const accepted = agents.actionResult(agentId, {
+            requestId: body.requestId,
+            ok: body.ok === true,
+            entityId: body.entityId,
+            summary: body.summary,
+            reason: body.reason,
+            data: body.data,
+          });
+          if (!accepted) {
+            return Response.json({ error: "aksi_tidak_ditemukan" }, { status: 404 });
+          }
+          return Response.json({ ok: true });
+        }
+        return Response.json({ error: "tidak_ditemukan" }, { status: 404 });
+      }
+
+      // Text brain: POST /api/chat {messages:[{role,content}]}
+      // Proxies to 9Router (OpenAI-compatible) server-side; the API
+      // key lives only in the server env. Same Origin allowlist.
+      if (req.method === "POST" && url.pathname === "/api/chat") {
+        if (!gate.isAuthed(req)) {
+          return Response.json({ error: "belum_login" }, { status: 401 });
+        }
+        const origin = req.headers.get("origin");
+        if (!isAllowedOrigin(origin, allowedOrigins)) {
+          return Response.json(
+            { error: "origin_tidak_diizinkan" },
+            { status: 403 },
+          );
+        }
+        const apiKey = process.env.NINEROUTER_API_KEY;
+        if (!apiKey) {
+          return Response.json(
+            { error: "brain_belum_siap" },
+            { status: 503 },
+          );
+        }
+        return (async () => {
+          let body: { messages?: { role: string; content: string }[] };
+          try {
+            body = (await req.json()) as typeof body;
+          } catch {
+            return Response.json({ error: "json_tidak_valid" }, { status: 400 });
+          }
+          const history = (body.messages ?? [])
+            .filter(
+              (m) =>
+                (m.role === "user" || m.role === "assistant") &&
+                typeof m.content === "string" &&
+                m.content.trim(),
+            )
+            .slice(-12)
+            .map((m) => ({ role: m.role, content: m.content.slice(0, 4000) }));
+          if (history.length === 0) {
+            return Response.json({ error: "pesan_kosong" }, { status: 400 });
+          }
+          const base =
+            process.env.BRAIN_BASE_URL ?? "http://9router:20128/v1";
+          const model = process.env.BRAIN_MODEL ?? "glm/glm-5.3-flash";
+          try {
+            const res = await fetch(`${base}/chat/completions`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                authorization: `Bearer ${apiKey}`,
+              },
+              body: JSON.stringify({
+                model,
+                stream: false,
+                messages: [
+                  {
+                    role: "system",
+                    content:
+                      "Kamu adalah Luma, asisten pribadi. Jawab dalam Bahasa Indonesia yang natural, hangat, dan ringkas. Jika pengguna meminta dibuatkan sesuatu (dokumen, slide, visual, tugas), jelaskan singkat apa yang kamu siapkan. " +
+                      "Kamu bisa melakukan aksi di aplikasi dengan menyertakan SATU blok aksi di akhir jawaban, format persis: ```luma-action {\"action\":\"create_thread\",\"title\":\"Judul thread\"} ``` untuk membuat thread percakapan baru, atau ```luma-action {\"action\":\"rename_thread\",\"title\":\"Judul baru\"} ``` untuk mengganti nama thread saat ini. " +
+                      "Untuk pekerjaan agentik yang butuh eksekusi nyata (riset mendalam, menulis/mengolah file atau kode, analisis multi-langkah), gunakan ```luma-action {\"action\":\"spawn_agent\",\"task\":\"Judul tugas singkat\",\"brief\":\"Instruksi lengkap: tujuan, batasan, hasil yang diharapkan\"} ``` — agen Pi akan mengerjakannya dan hasilnya muncul di thread ini. Gunakan spawn_agent hanya bila benar-benar perlu eksekusi, bukan untuk pertanyaan biasa. " +
+                      "Gunakan aksi hanya jika pengguna memintanya atau jelas menginginkannya. Teks di luar blok adalah jawaban yang dibaca pengguna; jangan sebut blok aksi dalam teks.",
+                  },
+                  ...history,
+                ],
+              }),
+              signal: AbortSignal.timeout(90_000),
+            });
+            if (!res.ok) {
+              log(`[brain] upstream status=${res.status} model=${model}`);
+              return Response.json(
+                { error: "brain_error", status: res.status },
+                { status: 502 },
+              );
+            }
+            // 9Router labels the body text/event-stream even for
+            // non-streaming JSON; parse text manually.
+            const raw = await res.text();
+            let data: {
+              choices?: { message?: { content?: string } }[];
+              model?: string;
+            };
+            try {
+              data = JSON.parse(raw) as typeof data;
+            } catch {
+              // SSE fallback: last data: line carrying choices.
+              const lines = raw
+                .split("\n")
+                .filter((l) => l.startsWith("data:"))
+                .map((l) => l.slice(5).trim())
+                .filter((l) => l && l !== "[DONE]");
+              let content = "";
+              for (const line of lines) {
+                try {
+                  const chunk = JSON.parse(line) as {
+                    choices?: {
+                      delta?: { content?: string };
+                      message?: { content?: string };
+                    }[];
+                  };
+                  content +=
+                    chunk.choices?.[0]?.delta?.content ??
+                    chunk.choices?.[0]?.message?.content ??
+                    "";
+                } catch {}
+              }
+              if (!content.trim()) {
+                log(`[brain] unparseable upstream body len=${raw.length}`);
+                return Response.json({ error: "brain_kosong" }, { status: 502 });
+              }
+              data = { choices: [{ message: { content } }], model };
+            }
+            const text = data.choices?.[0]?.message?.content?.trim();
+            if (!text) {
+              return Response.json({ error: "brain_kosong" }, { status: 502 });
+            }
+            log(`[brain] reply ok model=${data.model ?? model} chars=${text.length}`);
+            return Response.json({ text, model: data.model ?? model });
+          } catch (error) {
+            log(
+              `[brain] request failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            return Response.json({ error: "brain_tidak_terjangkau" }, { status: 502 });
+          }
+        })();
+      }
+
+      // Full Luma web UI at GET / (same-origin client for the relay,
+      // so its Origin is this host and can be allowlisted); the
+      // minimal voice test page lives at GET /test.
+      const isUpgrade = (req.headers.get("upgrade") ?? "")
+        .toLowerCase()
+        .includes("websocket");
+      if (req.method === "GET" && !isUpgrade && url.pathname === "/") {
+        return new Response(APP_PAGE_HTML, {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+      if (req.method === "GET" && !isUpgrade && url.pathname === "/test") {
+        return new Response(TEST_PAGE_HTML, {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      }
+
+      if (url.pathname !== "/ws" && url.pathname !== "/") {
+        return new Response("Tidak ditemukan.", { status: 404 });
+      }
+
+      // Origin + session cookie are validated together BEFORE upgrade.
+      const origin = req.headers.get("origin");
+      if (!isAllowedOrigin(origin, allowedOrigins)) {
+        log(
+          `[relay] rejected connection: origin not allowed (origin=${origin ?? "(none)"})`,
+        );
+        return new Response("Origin tidak diizinkan.", { status: 403 });
+      }
+      if (!gate.isAuthed(req)) {
+        log("[relay] rejected connection: belum login");
+        return new Response("Belum login.", { status: 401 });
+      }
+
+      const session: SessionData = {
+        id: nextId++,
+        machine: new SessionStateMachine(),
+        startedAtMs: Date.now(),
+        upstream: null,
+        upstreamClosePromise: null,
+        audioChunksIn: 0,
+        audioBytesIn: 0,
+        micPeak: 0,
+        turnsOut: 0,
+        audioFramesOut: 0,
+        pendingActions: new Map(),
+        agentUnsubs: new Set(),
+      };
+
+      if (srv.upgrade(req, { data: session })) {
+        return undefined;
+      }
+      return new Response("Upgrade WebSocket gagal.", { status: 426 });
+    },
+
+    websocket: {
+      open(ws) {
+        const session = ws.data as SessionData;
+        sessions.add(session);
+        startedCount += 1;
+        log(
+          `[relay] session ${session.id} connected (started=${startedCount} stopped=${stoppedCount} active=${sessions.size})`,
+        );
+        send(ws, {
+          type: "status",
+          status: "siaga",
+          label: "Siaga",
+          message: "Siaga. Kirim session.start untuk mulai percakapan suara.",
+        });
+      },
+
+      async message(ws, raw) {
+        const session = ws.data as SessionData;
+
+        // Binary frame = PCM16 16 kHz audio.
+        if (typeof raw !== "string") {
+          const chunk =
+            raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer);
+          if (session.machine.state !== "active" || !session.upstream) {
+            sendError(
+              ws,
+              "sesi_belum_dimulai",
+              "Sesi belum dimulai. Kirim session.start terlebih dahulu.",
+            );
+            return;
+          }
+          if (chunk.byteLength === 0 || chunk.byteLength % 2 !== 0) {
+            sendError(
+              ws,
+              "audio_tidak_valid",
+              "Frame audio tidak valid. Gunakan PCM16 16 kHz.",
+            );
+            return;
+          }
+          if (chunk.byteLength > MAX_AUDIO_FRAME_BYTES) {
+            sendError(ws, "audio_terlalu_besar", "Frame audio terlalu besar.");
+            return;
+          }
+          session.audioChunksIn += 1;
+          session.audioBytesIn += chunk.byteLength;
+          // Peak level only (diagnoses silent mic vs upstream silence).
+          const samples = new Int16Array(
+            chunk.buffer,
+            chunk.byteOffset,
+            chunk.byteLength / 2,
+          );
+          for (let i = 0; i < samples.length; i += 16) {
+            const v = Math.abs(samples[i]!);
+            if (v > session.micPeak) session.micPeak = v;
+          }
+          session.upstream.sendAudio(chunk);
+          return;
+        }
+
+        // Text frame = JSON control message.
+        let message;
+        try {
+          message = parseClientMessage(raw);
+        } catch (error) {
+          if (error instanceof ProtocolError) {
+            sendError(ws, error.code, error.message);
+          } else {
+            sendError(ws, "pesan_tidak_valid", "Pesan kontrol tidak valid.");
+          }
+          return;
+        }
+
+        switch (message.type) {
+          case "ping": {
+            send(ws, { type: "pong" });
+            return;
+          }
+
+          case "action.result": {
+            const pending = session.pendingActions.get(message.requestId);
+            if (pending) {
+              clearTimeout(pending.timer);
+              session.pendingActions.delete(message.requestId);
+              pending.resolve({
+                ok: message.ok,
+                summary: message.summary,
+                entityId: message.entityId,
+                reason: message.reason,
+              });
+            }
+            return;
+          }
+
+          case "session.start": {
+            if (session.machine.state !== "connecting") {
+              sendError(ws, "sesi_sudah_berjalan", "Sesi sudah berjalan.");
+              return;
+            }
+            try {
+              session.upstream = await options.upstream.start({
+                onTurn: (turn) => {
+                  const mapped = mapUpstreamTurn(turn, session.startedAtMs);
+                  if (mapped) {
+                    session.turnsOut += 1;
+                    send(ws, mapped);
+                  }
+                },
+                onAudio: (chunk) => {
+                  if (session.machine.state === "active") {
+                    session.audioFramesOut += 1;
+                    sendAudio(ws, chunk);
+                  }
+                },
+                onInterrupted: () => {
+                  if (session.machine.state === "active") {
+                    send(ws, { type: "interrupted" });
+                  }
+                },
+                onTurnComplete: () => {
+                  if (session.machine.state === "active") {
+                    send(ws, { type: "turn.complete" });
+                  }
+                },
+                onGoAway: (timeLeft) => {
+                  // Upstream will disconnect soon. Log (no content, no
+                  // credentials) and close cleanly; the client falls
+                  // back to Simulasi. Resumption is not implemented yet.
+                  log(
+                    `[relay] session ${session.id} upstream goAway` +
+                      (timeLeft ? ` timeLeft=${timeLeft}` : "") +
+                      "; closing cleanly",
+                  );
+                  if (session.machine.state !== "active") return;
+                  void (async () => {
+                    sendError(
+                      ws,
+                      "koneksi_terputus",
+                      "Koneksi suara terputus. Mode simulasi digunakan.",
+                    );
+                    await beginClose(session);
+                    send(ws, {
+                      type: "session.closed",
+                      message: "Sesi suara ditutup.",
+                    });
+                    try {
+                      ws.close(1012, "upstream goAway");
+                    } catch {
+                      // Socket already gone; close handler cleans up.
+                    }
+                  })();
+                },
+                onSessionResumptionUpdate: (info) => {
+                  // Metadata only — the handle never reaches this layer.
+                  log(
+                    `[relay] session ${session.id} resumption update ` +
+                      `resumable=${String(info.resumable)} hasHandle=${info.hasHandle} ` +
+                      "(resumption not implemented)",
+                  );
+                },
+                onToolCall: (call) => handleVoiceToolCall(ws, session, call),
+                onToolCallCancellation: (ids) => {
+                  log(
+                    `[relay] session ${session.id} toolCallCancellation ids=${ids.length}`,
+                  );
+                },
+                onError: () => {
+                  // Session id + counters only — no content, no keys.
+                  log(
+                    `[relay] session ${session.id} upstream error ` +
+                      `audioChunksIn=${session.audioChunksIn} turnsOut=${session.turnsOut} ` +
+                      `audioFramesOut=${session.audioFramesOut}`,
+                  );
+                  sendError(ws, "koneksi_terputus", "Koneksi suara terputus.");
+                },
+                onClose: () => {
+                  log(
+                    `[relay] session ${session.id} upstream closed ` +
+                      `audioChunksIn=${session.audioChunksIn} turnsOut=${session.turnsOut} ` +
+                      `audioFramesOut=${session.audioFramesOut}`,
+                  );
+                  if (session.machine.state === "active") {
+                    sendError(ws, "koneksi_terputus", "Koneksi suara terputus.");
+                  }
+                },
+              });
+            } catch {
+              // Upstream failed to start (e.g. key/model not configured).
+              // The error detail stays server-side; the client only gets
+              // a generic Bahasa Indonesia message.
+              log(`[relay] session ${session.id} upstream failed to start`);
+              sendError(
+                ws,
+                "relay_belum_siap",
+                "Relay suara belum siap. Mode simulasi digunakan.",
+              );
+              await beginClose(session);
+              ws.close(1011, "upstream unavailable");
+              return;
+            }
+            // Client may have disconnected while upstream was starting.
+            if (session.machine.state !== "connecting") {
+              await closeUpstream(session);
+              return;
+            }
+            session.startedAtMs = Date.now();
+            session.machine.transition("active");
+            send(ws, {
+              type: "status",
+              status: "terhubung",
+              label: "Terhubung",
+              message: "Terhubung. Percakapan suara langsung berjalan.",
+            });
+            return;
+          }
+
+          case "session.stop": {
+            if (session.machine.state === "closed") return;
+            await beginClose(session);
+            send(ws, {
+              type: "session.closed",
+              message: "Sesi suara ditutup.",
+            });
+            ws.close(1000, "session stop");
+            return;
+          }
+        }
+      },
+
+      close(ws) {
+        const session = ws.data as SessionData;
+        // Unblock any voice action awaiting this client, and stop
+        // forwarding agent events to a gone socket. Spawned agents
+        // keep running server-side; result stays fetchable via API.
+        failPendingActions(session, "koneksi_terputus");
+        for (const unsub of session.agentUnsubs) unsub();
+        session.agentUnsubs.clear();
+        // Abrupt disconnect: close upstream cleanly, then finalize.
+        void beginClose(session)
+          .catch(() => {})
+          .finally(() => finalizeClose(session));
+      },
+    },
+  });
+
+  return {
+    port: server.port ?? options.port ?? 8787,
+    hostname: options.hostname ?? "127.0.0.1",
+    stats: () => ({
+      started: startedCount,
+      stopped: stoppedCount,
+      active: sessions.size,
+    }),
+    stop: async () => {
+      for (const session of [...sessions]) {
+        await beginClose(session).catch(() => {});
+        finalizeClose(session);
+      }
+      server.stop(true);
+    },
+  };
+}

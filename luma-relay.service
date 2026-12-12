@@ -1,0 +1,32 @@
+[Unit]
+Description=Luma full-Live voice relay (WebSocket, key stays server-side)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Dedicated unprivileged user; create it before enabling (see README).
+User=luma-relay
+Group=luma-relay
+WorkingDirectory=/opt/luma-relay
+# Adjust to the real bun path on the host (`which bun`).
+ExecStart=/usr/local/bin/bun run src/main.ts
+# Holds PORT / HOST / ALLOWED_ORIGINS / UPSTREAM / GEMINI_API_KEY /
+# GEMINI_LIVE_MODEL / GEMINI_LIVE_VOICE / LUMA_SYSTEM_INSTRUCTION.
+# This file must be mode 600 and owned by root or luma-relay.
+EnvironmentFile=/etc/luma-relay/luma-relay.env
+Restart=on-failure
+RestartSec=3
+
+# Basic hardening: the relay needs no filesystem writes and no privileges.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

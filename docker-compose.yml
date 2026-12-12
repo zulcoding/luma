@@ -1,0 +1,68 @@
+# Luma relay — primary deploy path (Docker).
+#
+# Secrets stay on the host: create the env file first (mode 600) and
+# point LUMA_RELAY_ENV_FILE at it, or use the default ./luma-relay.env
+# next to this compose file:
+#
+#   cp .env.example luma-relay.env   # then edit ON THE SERVER
+#   chmod 600 luma-relay.env
+#   docker compose up -d --build
+#
+# The container binds 0.0.0.0 internally; the host port is published on
+# 127.0.0.1 only, because a TLS reverse proxy fronts it for wss://.
+services:
+  luma-relay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: luma-relay:latest
+    container_name: luma-relay
+    restart: unless-stopped
+    env_file:
+      - ${LUMA_RELAY_ENV_FILE:-./luma-relay.env}
+    environment:
+      # Inside the container only; host exposure is loopback (below).
+      HOST: "0.0.0.0"
+      PORT: "8787"
+    ports:
+      - "127.0.0.1:8787:8787"
+    read_only: true
+    tmpfs:
+      # Per-task agent dirs live under /tmp/luma-agent-<id>.
+      - /tmp:size=128m,rw,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - default
+      # Traefik (Dokploy) reaches the relay by container name on this
+      # network; the public wss:// route lives in Dokploy's Traefik
+      # dynamic config (luma-relay.halotec.my.id -> luma-relay:8787).
+      - dokploy-network
+    # Public wss:// route via Traefik's Docker provider (Dokploy's
+    # Traefik watches dokploy-network, exposedByDefault=false). The
+    # dynamic-config dir is root-owned, so labels are the route that
+    # needs no root; mirrors the 9router.yml file-provider pattern.
+    labels:
+      - "traefik.enable=true"
+      # Container sits on two networks; tell Traefik which one to use.
+      - "traefik.docker.network=dokploy-network"
+      - "traefik.http.middlewares.luma-relay-https.redirectscheme.scheme=https"
+      - "traefik.http.routers.luma-relay-http.rule=Host(`luma-relay.halotec.my.id`)"
+      - "traefik.http.routers.luma-relay-http.entrypoints=web"
+      - "traefik.http.routers.luma-relay-http.middlewares=luma-relay-https"
+      - "traefik.http.routers.luma-relay-websecure.rule=Host(`luma-relay.halotec.my.id`)"
+      - "traefik.http.routers.luma-relay-websecure.entrypoints=websecure"
+      - "traefik.http.routers.luma-relay-websecure.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.luma-app-http.rule=Host(`luma.halotec.my.id`)"
+      - "traefik.http.routers.luma-app-http.entrypoints=web"
+      - "traefik.http.routers.luma-app-http.middlewares=luma-relay-https"
+      - "traefik.http.routers.luma-app-websecure.rule=Host(`luma.halotec.my.id`)"
+      - "traefik.http.routers.luma-app-websecure.entrypoints=websecure"
+      - "traefik.http.routers.luma-app-websecure.tls.certresolver=letsencrypt"
+      - "traefik.http.services.luma-relay.loadbalancer.server.port=8787"
+
+networks:
+  dokploy-network:
+    external: true

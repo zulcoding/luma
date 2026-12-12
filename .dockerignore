@@ -1,0 +1,15 @@
+# Keep the build context to what the runtime needs (package.json + src/).
+# Secrets must never enter the image.
+.env
+.env.*
+node_modules
+test
+scripts
+*.md
+docker-compose.yml
+Dockerfile
+.dockerignore
+luma-relay.service
+.git
+.gitignore
+*.log

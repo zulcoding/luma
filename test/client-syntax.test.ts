@@ -1,0 +1,20 @@
+import { describe, expect, test } from "bun:test";
+import { APP_PAGE_HTML } from "../src/app-page.ts";
+import { TEST_PAGE_HTML } from "../src/test-page.ts";
+
+// Regression: a single-escaped \n inside the app-page template literal
+// emitted a literal newline into client JS, syntax-crashing the whole
+// UI (blank main/sidebar/nav, no icons) while healthz stayed green.
+describe("client page scripts parse", () => {
+  for (const [name, html] of [
+    ["app page", APP_PAGE_HTML],
+    ["test page", TEST_PAGE_HTML],
+  ] as const) {
+    test(`${name} inline script is valid JS`, () => {
+      const match = html.match(/<script>([\s\S]*)<\/script>/);
+      expect(match).not.toBeNull();
+      // Parse only; do not execute.
+      expect(() => new Function(match![1])).not.toThrow();
+    });
+  }
+});

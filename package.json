@@ -1,0 +1,12 @@
+{
+  "description": "Luma full-Live voice relay (Bun + TypeScript). Holds the Gemini API key server-side; clients only ever see the relay URL.",
+  "name": "luma-relay",
+  "private": true,
+  "scripts": {
+    "smoke": "bun run scripts/smoke-test.ts",
+    "start": "bun run src/main.ts",
+    "test": "bun test"
+  },
+  "type": "module",
+  "version": "0.2.0"
+}
