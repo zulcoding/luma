@@ -29,7 +29,7 @@ services:
     read_only: true
     tmpfs:
       # Per-task agent dirs live under /tmp/luma-agent-<id>.
-      - /tmp:size=128m,rw,nosuid,nodev
+      - /tmp:size=512m,rw,nosuid,nodev
     cap_drop:
       - ALL
     security_opt:

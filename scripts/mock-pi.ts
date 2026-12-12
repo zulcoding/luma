@@ -61,6 +61,12 @@ process.stdin.on("data", (chunk) => {
       });
       // Never finishes on its own; Stop must kill the group.
       setInterval(() => {}, 1000);
+    } else if (text.includes("AKSI-MATI")) {
+      // Emits an action then dies while it is pending (slot-leak test).
+      assistant(
+        "Saya cari dulu.\n```luma-action {\"action\":\"search_workspace\",\"requestId\":\"mock-req-mati\",\"actor\":\"pi\",\"params\":{\"query\":\"x\"}} ```",
+      );
+      setTimeout(() => process.exit(3), 50);
     } else if (text.includes("AKSI")) {
       stage = 1;
       assistant(

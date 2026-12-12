@@ -33,17 +33,26 @@ Read actions return data (search hits, summary, transcript).
 
 ## 2. /api/agent (Step 2)
 
-All JSON, session required. One Pi process per task, max 2 concurrent,
-max runtime 600s, output cap 64 KiB retained log tail.
+All JSON, session required. One Pi process per task, max 4 concurrent
+by default (env AGENT_MAX_CONCURRENT, clamp 1-16), FIFO queue beyond
+that (status "antre", env AGENT_MAX_QUEUED default 32), max runtime
+600s per run, output cap 64 KiB retained log tail. Queued agents
+start automatically when a slot frees; Stop works for queued too.
 
 - `POST /api/agent {task, brief?, snapshot?}`
-  -> 202 {agentId, status:"menunggu"} | 429 {error:"agent_penuh"}
+  -> 202 {agentId, status:"berjalan"|"antre", queuePosition?}
+  | 429 {error:"agent_antre_penuh"} (queue cap only)
+- `GET /api/agent` -> {agents:[...live+recent], agentsActive,
+  agentsQueued, agentsMaxConcurrent} (Tab Tugas agent list)
   `task`: user-facing title (<=120 chars). `brief`: scoped instruction
   for Pi (goal, constraints, expected output; <=4000 chars).
   `snapshot`: compact workspace index (section 4), optional.
-- `GET /api/agent/:id` -> {agentId, status, startedAt, endedAt?,
-  logTail, result?, error?}
-  status: menunggu|berjalan|selesai|gagal|dihentikan.
+- `GET /api/agent/:id` -> {agentId, task, brief, status, createdAt,
+  queuedAt?, startedAt, endedAt?, queuePosition?, logTail, result?,
+  error?, files, pendingActions}
+  status: antre|menunggu|berjalan|selesai|gagal|dihentikan.
+- `GET /healthz` also reports agentsActive (berjalan), agentsQueued
+  (antre), agentsMaxConcurrent.
 - `GET /api/agent/:id/events` -> SSE stream of
   {type:"log", line} | {type:"status", status} |
   {type:"action", action} | {type:"done", result} .
@@ -111,6 +120,11 @@ Actions:
 - summarize_thread {threadId?|threadName?}  // read-only
 - read_transcript {threadId?|threadName?}   // read-only
 - spawn_agent {task, brief}       // brain -> /api/agent (section 2)
+- open_thread {threadId?|threadName?}  // NAVIGATE: switch thread+space, view chat
+- open_space {spaceId?|spaceName?}     // NAVIGATE: switch space, view riwayat
+- open_group {groupId?|groupName?}     // NAVIGATE: space+riwayat, group uncollapsed
+- open_view {view:chat|riwayat|tugas|pengaturan|studio}  // NAVIGATE;
+  // studio opens the drawer, prefs.view unchanged. No undo toast.
 
 Safety tiers:
 - DESTRUCTIVE: delete_thread, delete_space, reorganize >5 ops or
@@ -253,3 +267,47 @@ confirm card/undo toast/icon contrast, brain emitting full-set
 actions. Deploy: sync src/, rebuild, recreate, Traefik wait,
 visual UI confirm (desktop+mobile, dark+light), then E2E section 6
 items 2/3/6/7 + voice pin/search/create_task/delete-confirm.
+
+## Parallel agents + visible subtasks + voice navigation (local, 2026-12-12, NOT deployed/pushed)
+
+Rizky 13:18 WIB: agents run in parallel, visible subtasks like
+Muse, Luma navigates its own app by voice. Workflow: Gemini
+mailbox review BEFORE push/deploy, then Rizky approval.
+
+- AgentManager: max concurrent 2 -> 4 (env AGENT_MAX_CONCURRENT,
+  clamp 1-16); FIFO queue status "antre" (env AGENT_MAX_QUEUED
+  default 32, 429 agent_antre_penuh only at cap); queued auto-start
+  on finish/stop; Stop queued removes from FIFO, never starts;
+  600 s cap per run unchanged; gate still required. POST returns
+  status berjalan|antre + queuePosition; GET /api/agent list;
+  healthz agentsActive/agentsQueued/agentsMaxConcurrent; agent view
+  carries brief/createdAt/queuedAt/queuePosition; finished records
+  pruned to last 100.
+- Client: liveAgents registry (SSE per agent + 2.5 s GET /api/agent
+  poll/discovery; only owned agents execute Pi action round-trips).
+  Tab Tugas "Agen langsung": every running/queued/recent agent with
+  status, elapsed (1 s tick in Tugas), queue position, last log
+  lines, expandable full log tail + brief + result/error/files,
+  per-agent Stop, Buka thread. Chat subtask cards show live
+  status/elapsed/position, log detail, "Lihat di Tugas" + Stop.
+  Bottom-nav Tugas badge counts live agents (linked tasks not
+  double-counted). Composer frees after spawn (generatingJobs per
+  message) so parallel spawns from chat do not stall each other.
+- Voice navigation: Gemini Live tools open_thread{threadName},
+  open_space{spaceName}, open_group{groupName},
+  open_view{view enum} forwarded WS action actor=voice, summary
+  spoken. Brain actions + Pi prompt list same set. Local commands:
+  buka thread/space/grup X, buka chat|riwayat|tugas|pengaturan|studio.
+  Action-core tier "navigate" (prefs-only, no undo); client side
+  effects: studio drawer open/close, group uncollapse, mobile
+  sidebar close, bottom-nav sync via render, scroll on chat.
+- Tests: 83 pass (74 existing + queue FIFO/cap/stop-queued/auto-start,
+  server queue+healthz+list, navigation core, voice nav forwarding,
+  client markers). bun build --target bun ok.
+NOT verified: real Gemini emitting navigation tools / parallel
+voice spawns, browser visual of Agen langsung list + subtask cards
+(desktop+mobile), elapsed tick rendering. Deploy only after Gemini
+mailbox review + Rizky approval; then visual UI/UX confirm
+(desktop+mobile, dark+light): spawn 2+ agents, queue a 5th (or set
+AGENT_MAX_CONCURRENT=2 temporarily), Tugas list live logs + Stop
+queued, chat card link, voice "buka tugas" / "buka thread X".

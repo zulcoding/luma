@@ -11,9 +11,10 @@
  *   7-day expiry) with HttpOnly; Secure; SameSite=Lax; Path=/.
  *   Secure is omitted only when the request is plain http to a
  *   loopback host (local dev/smoke); behind Traefik TLS it is set.
- * - Rate-limit IP: first X-Forwarded-For hop ONLY (Traefik is the
- *   trusted proxy in front; it appends the real client IP — see
- *   CONTRACTS note). Falls back to the socket address.
+ * - Rate-limit IP: LAST X-Forwarded-For hop, trusted only when the
+ *   socket peer is a private (Docker/Traefik) address. Traefik appends
+ *   the real client IP, so client-spoofed XFF entries sit before it
+ *   and are ignored; a direct/loopback peer cannot spoof via XFF.
  * - Sessions are in-memory: a container restart logs everyone out;
  *   GET /api/auth/status lets the UI show the gate again.
  */
@@ -24,6 +25,7 @@ export const SESSION_COOKIE = "luma_session";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const RATE_LIMIT_MAX = 5;
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const FAILURES_MAX_IPS = 1000;
 
 export interface AuthGate {
   /** True when LUMA_ACCESS_PASSWORD is set (gate enforced). */
@@ -46,14 +48,56 @@ export function parseCookies(req: Request): Record<string, string> {
   return out;
 }
 
-/** First X-Forwarded-For hop (trusted Traefik proxy), else socket IP. */
+function isPrivateSocket(ip: string | undefined): boolean {
+  if (!ip) return false;
+  const v4 = ip.replace(/^::ffff:/, "");
+  return (
+    v4.startsWith("10.") ||
+    v4.startsWith("192.168.") ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(v4)
+  );
+}
+
+/**
+ * Rate-limit identity. Behind Traefik (private Docker peer) the LAST
+ * XFF hop is the client IP Traefik itself appended; earlier hops are
+ * client-controlled and must never key the limiter. Direct peers
+ * (loopback/public) get no XFF trust at all.
+ */
 export function clientIp(req: Request, socketIp: string | undefined): string {
-  const xff = req.headers.get("x-forwarded-for");
-  if (xff) {
-    const first = xff.split(",")[0]?.trim();
-    if (first) return first;
+  if (isPrivateSocket(socketIp)) {
+    const hops = (req.headers.get("x-forwarded-for") ?? "")
+      .split(",")
+      .map((h) => h.trim())
+      .filter(Boolean);
+    const last = hops[hops.length - 1];
+    if (last) return last;
+    const real = req.headers.get("x-real-ip")?.trim();
+    if (real) return real;
   }
   return socketIp ?? "unknown";
+}
+
+/** Drop expired failure entries and cap map size (memory-DoS guard). */
+export function pruneFailures(
+  failures: Map<string, number[]>,
+  now: number,
+  maxIps: number = FAILURES_MAX_IPS,
+): void {
+  for (const [ip, times] of failures) {
+    const recent = times.filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
+    if (recent.length) failures.set(ip, recent);
+    else failures.delete(ip);
+  }
+  // Evict least-recently-failing IPs first when still oversized.
+  if (failures.size > maxIps) {
+    const byOldest = [...failures.entries()].sort(
+      (a, b) => Math.max(...a[1]) - Math.max(...b[1]),
+    );
+    for (const [ip] of byOldest.slice(0, failures.size - maxIps)) {
+      failures.delete(ip);
+    }
+  }
 }
 
 function isLoopbackHttp(req: Request): boolean {
@@ -114,6 +158,7 @@ export function createAuthGate(
       }
       const ip = clientIp(req, socketIp);
       const now = Date.now();
+      pruneFailures(failures, now);
       const recent = (failures.get(ip) ?? []).filter(
         (t) => now - t < RATE_LIMIT_WINDOW_MS,
       );

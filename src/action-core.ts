@@ -36,6 +36,10 @@ var LUMA_WRITE_ACTIONS={create_thread:1,rename_thread:1,pin_thread:1,unpin_threa
   create_space:1,rename_space:1,create_task:1,update_task:1,cancel_task:1,
   create_studio_doc:1,edit_studio_doc:1,create_studio_item:1,edit_studio_item:1};
 var LUMA_DESTRUCTIVE_ACTIONS={delete_thread:1,delete_space:1};
+/* Navigation: prefs-only, no undo toast; client applies UI side
+   effects (studio drawer, group uncollapse, bottom-nav sync) from
+   result.data. */
+var LUMA_NAV_ACTIONS={open_thread:1,open_space:1,open_group:1,open_view:1};
 function lumaActClone(v){return v==null?v:JSON.parse(JSON.stringify(v));}
 function lumaActStr(v,max){var s=typeof v==="string"?v.trim():"";return max?s.slice(0,max):s;}
 function lumaActTouch(e,fields,now){
@@ -88,9 +92,17 @@ function lumaActRecord(state,result){
   if(!Array.isArray(state.actionLedger))state.actionLedger=[];
   var exists=state.actionLedger.some(function(x){return x.requestId===result.requestId;});
   if(!exists){
-    state.actionLedger.push({requestId:result.requestId,ok:!!result.ok,
+    var entry={requestId:result.requestId,ok:!!result.ok,
       entityId:result.entityId||null,summary:result.summary||"",
-      reason:result.reason||null});
+      reason:result.reason||null};
+    /* Keep result data so a duplicate requestId replays the SAME
+       payload (e.g. search hits), capped to bound ledger size. */
+    if(result.data!==undefined){
+      try{
+        if(JSON.stringify(result.data).length<=8000)entry.data=result.data;
+      }catch(e){}
+    }
+    state.actionLedger.push(entry);
     if(state.actionLedger.length>200)
       state.actionLedger=state.actionLedger.slice(-200);
   }
@@ -104,6 +116,7 @@ function lumaActCached(state,requestId){
       var r={requestId:requestId,ok:!!x.ok,summary:x.summary||"",duplicate:true};
       if(x.entityId)r.entityId=x.entityId;
       if(x.reason)r.reason=x.reason;
+      if(x.data!==undefined)r.data=x.data;
       return r;
     }
   }
@@ -200,6 +213,7 @@ function lumaActTier(state,act){
   var p=(act&&act.params)||{};
   var a=act?act.action:"";
   if(LUMA_READ_ACTIONS[a])return{tier:"read",impact:[]};
+  if(LUMA_NAV_ACTIONS[a])return{tier:"navigate",impact:[]};
   if(a==="delete_thread"){
     var rt=lumaActThread(state,p,true);
     if(!rt.item)return{tier:"write",impact:[]};
@@ -281,7 +295,8 @@ function lumaActExecute(state,act,env){
       tier:"destructive",impact:tierInfo.impact,title:tierInfo.title,
       needsConfirm:true};
   }
-  var undo=tierInfo.tier==="read"?null:lumaActSnapshot(state);
+  var undo=(tierInfo.tier==="read"||tierInfo.tier==="navigate")
+    ?null:lumaActSnapshot(state);
   var result=null;
   function fail(reason,summary){result=lumaActFail(requestId,reason,summary);}
   function ok(summary,entityId,data){
@@ -396,7 +411,7 @@ function lumaActExecute(state,act,env){
           nt.messages.push({id:uid("m"),role:"luma",ts:now,
             text:String(p.firstMessage).slice(0,4000)});
         state.threads.unshift(nt);
-        var openIt=p.open!=null?!!p.open:(act.actor!=="pi");
+        var openIt=p.open!=null?!!p.open:true; /* created thread opens so user sees it */
         if(openIt){
           state.prefs.activeThreadId=nt.id;
           state.prefs.activeSpaceId=space1.id;
@@ -711,6 +726,57 @@ function lumaActExecute(state,act,env){
       }
     }
   }
+  else if(a==="open_thread"||a==="open_space"||a==="open_group"||
+          a==="open_view"){
+    if(!state.prefs)state.prefs={};
+    if(a==="open_thread"){
+      var rnav=lumaActThread(state,p,false);
+      if(!rnav.item)result=lumaActResolveFail(requestId,rnav,"Thread",p.threadName);
+      else{
+        state.prefs.activeThreadId=rnav.item.id;
+        if(rnav.item.spaceId)state.prefs.activeSpaceId=rnav.item.spaceId;
+        state.prefs.view="chat";
+        ok("Thread '"+rnav.item.title+"' dibuka.",rnav.item.id,
+          {view:"chat",threadId:rnav.item.id,spaceId:rnav.item.spaceId,
+           groupId:rnav.item.groupId||null});
+      }
+    }else if(a==="open_space"){
+      var rns=lumaActResolve(state.spaces,p.spaceId,p.spaceName);
+      if(!rns.item)result=lumaActResolveFail(requestId,rns,"Space",p.spaceName);
+      else{
+        state.prefs.activeSpaceId=rns.item.id;
+        var curTh=state.threads.filter(function(t){
+          return t.id===state.prefs.activeThreadId;})[0];
+        if(!curTh||curTh.spaceId!==rns.item.id){
+          var firstTh=state.threads.filter(function(t){
+            return t.spaceId===rns.item.id;})[0];
+          if(firstTh)state.prefs.activeThreadId=firstTh.id;
+        }
+        state.prefs.view="riwayat";
+        ok("Space '"+rns.item.name+"' dibuka.",rns.item.id,
+          {view:"riwayat",spaceId:rns.item.id});
+      }
+    }else if(a==="open_group"){
+      var rng=lumaActResolve(state.groups,p.groupId,p.groupName);
+      if(!rng.item)result=lumaActResolveFail(requestId,rng,"Grup",p.groupName);
+      else{
+        state.prefs.activeSpaceId=rng.item.spaceId;
+        state.prefs.view="riwayat";
+        ok("Grup '"+rng.item.name+"' dibuka.",rng.item.id,
+          {view:"riwayat",spaceId:rng.item.spaceId,groupId:rng.item.id});
+      }
+    }else{
+      var view=lumaActStr(p.view).toLowerCase();
+      var labels={chat:"Chat",riwayat:"Riwayat",tugas:"Tugas",
+        pengaturan:"Pengaturan",studio:"Studio"};
+      if(!labels[view])
+        fail("invalid","Tampilan '"+view+"' tidak dikenal. Pilihan: chat, riwayat, tugas, pengaturan, studio.");
+      else{
+        if(view!=="studio")state.prefs.view=view;
+        ok("Tampilan "+labels[view]+" dibuka.",null,{view:view});
+      }
+    }
+  }
   else if(a==="reorganize_workspace"){
     var ops=Array.isArray(p.ops)?p.ops:[];
     if(!ops.length)fail("invalid","Daftar operasi reorganisasi kosong.");
@@ -775,5 +841,9 @@ export const LUMA_ACTION_NAMES = [
   "search_workspace",
   "summarize_thread",
   "read_transcript",
+  "open_thread",
+  "open_space",
+  "open_group",
+  "open_view",
   "spawn_agent",
 ] as const;

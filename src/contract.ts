@@ -127,6 +127,13 @@ export interface TranscriptTurn {
   atSec: number;
   /** false = interim (sementara), true = final. */
   final: boolean;
+  /**
+   * Identity of the spoken turn this event belongs to. Interim updates
+   * and the closing final of one utterance share a turnId; a separate
+   * utterance gets a fresh one even when the text is identical. Clients
+   * dedupe replays by turnId, never by text.
+   */
+  turnId?: string;
 }
 
 /** Shape an upstream connector hands to the relay before mapping. */
@@ -184,6 +191,31 @@ export function mapUpstreamTurn(
   return { type: "transcript", speaker, text, atSec, final: input.final === true };
 }
 
+/**
+ * Assigns turn identity per speaker for one session. An interim event
+ * opens a turn; later interims and the final reuse its id, and the
+ * final closes it. A final with no open turn is a complete utterance
+ * of its own and always gets a fresh id — so two separate "iya"
+ * finals are two turns, while a replayed final event (same turnId)
+ * can be deduped by the client without dropping real speech.
+ */
+export class TurnIdAssigner {
+  #seq = 0;
+  #open = new Map<Speaker, string>();
+
+  assign(speaker: Speaker, final: boolean): string {
+    let id = this.#open.get(speaker);
+    if (!id) {
+      this.#seq += 1;
+      id = `turn-${this.#seq}`;
+      if (!final) this.#open.set(speaker, id);
+      return id;
+    }
+    if (final) this.#open.delete(speaker);
+    return id;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Client protocol (JSON control messages; audio is binary PCM16)
 // ---------------------------------------------------------------------------
@@ -218,7 +250,7 @@ export const LUMA_AUDIO_SAMPLE_RATE = 24000;
  *   {"type":"error","code":"...","message":"<Bahasa Indonesia>"}
  *   {"type":"session.closed","message":"..."}
  *   {"type":"pong"}
- *   {"type":"agent.started","agentId":"...","task":"..."}
+ *   {"type":"agent.started","agentId":"...","task":"...","status":"berjalan"|"antre"}
  *   {"type":"agent.done","agentId":"...","status":"selesai","result":"..."}
  *   {"type":"action","action":{"action":"create_thread","requestId":"...",
  *     "actor":"voice","params":{"title":"..."}}}
@@ -339,8 +371,14 @@ export type ServerMessage =
   | { type: "error"; code: string; message: string }
   | { type: "session.closed"; message: string }
   | { type: "pong" }
-  /** Voice spawn_agent accepted; Pi agent running. */
-  | { type: "agent.started"; agentId: string; task: string }
+  /** Voice spawn_agent accepted; Pi agent running or queued (antre). */
+  | {
+      type: "agent.started";
+      agentId: string;
+      task: string;
+      status?: "berjalan" | "antre";
+      queuePosition?: number;
+    }
   /** Voice-spawned Pi agent finished (any terminal status). */
   | {
       type: "agent.done";

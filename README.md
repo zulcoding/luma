@@ -60,7 +60,9 @@ close code 1012; client falls back to Simulasi — session resumption is
 not implemented yet). Session start/stop counts are logged; transcript
 content, resumption handles, and credentials never are.
 `GET /healthz` returns
-`{"ok":true,"activeSessions":n,"upstream":"mock"|"gemini"}`.
+`{"ok":true,"activeSessions":n,"upstream":"mock"|"gemini",...}` plus
+brain/gate status and agent counts (`agentsActive` running,
+`agentsQueued` antre, `agentsMaxConcurrent`).
 
 ### Client-side implications
 
@@ -92,6 +94,21 @@ content, resumption handles, and credentials never are.
 | `GEMINI_LIVE_VOICE` | Optional prebuilt voice name; empty = model default |
 | `LUMA_SYSTEM_INSTRUCTION` | Optional override; built-in Bahasa Indonesia default otherwise |
 | `GEMINI_UPSTREAM_URL` | Optional endpoint override (confirm on first real connect) |
+| `LUMA_ACCESS_PASSWORD` | Access-gate password; required before agent spawn works |
+| `NINEROUTER_API_KEY` / `BRAIN_BASE_URL` / `BRAIN_MODEL` | Text brain + Pi provider (server-side only) |
+| `AGENT_MAX_CONCURRENT` | Parallel Pi agents (default `4`, clamp 1–16); beyond this, spawns queue FIFO with status `antre` |
+| `AGENT_MAX_QUEUED` | Queue cap (default `32`); beyond this, spawn returns 429 `agent_antre_penuh` |
+| `AGENT_RUNNER` | `pi` in production; `mock` is local smoke only |
+
+Parallel agents: `POST /api/agent` returns `202 {agentId,
+status:"berjalan"|"antre", queuePosition?}`; queued agents start
+automatically when a slot frees, and Stop works for queued agents
+too. `GET /api/agent` lists live + recent agents (Tab Tugas "Agen
+langsung" list: status, elapsed, live log, brief/result, per-agent
+Stop); chat subtask cards link into that detail. Voice navigation
+tools (`open_thread`/`open_space`/`open_group`/`open_view`) plus
+brain actions and local commands (`buka thread X`, `buka tugas`, …)
+move the app UI by voice/chat.
 
 See `.env.example`. If the key is missing or the model is explicitly
 empty, session start fails cleanly with `relay_belum_siap` and the

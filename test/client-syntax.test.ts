@@ -29,5 +29,7 @@ test("floating call window present in served page", () => {
   expect(APP_PAGE_HTML).toContain('id="call-head"');
   expect(APP_PAGE_HTML).toContain('id="call-resize"');
   expect(APP_PAGE_HTML).toContain("Pindahkan jendela panggilan");
-  expect(APP_PAGE_HTML).toContain('view:"float"');
+  // Default call start is the compact floating icon; expand opens float.
+  expect(APP_PAGE_HTML).toContain('view:"orb"');
+  expect(APP_PAGE_HTML).toContain('setCallView("float")');
 });

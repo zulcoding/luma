@@ -100,7 +100,8 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 #panggil-btn{display:flex;align-items:center;gap:7px;background:var(--accent);color:var(--on-accent);border-radius:999px;padding:8px 16px;font-weight:600;font-size:14px;flex:none}
 #panggil-btn svg{width:15px;height:15px}
 #panggil-btn .dot{width:8px;height:8px;border-radius:50%;background:var(--on-accent);display:none}
-#panggil-btn.live .dot{display:block;animation:pulse 1.2s infinite}
+/* call active: orb/panel rail owns call controls, hide topbar Panggil (no double) */
+#panggil-btn.live{display:none}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
 #hamburger{display:none}
 #view{flex:1;overflow-y:auto;min-height:0}
@@ -144,8 +145,11 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 .studio-card:hover{background:var(--panel2)}
 .studio-card .kind{font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted)}
 .studio-card .ttl{font-weight:600;font-size:15px}
-.transcript-card{border:1px solid var(--border);background:var(--panel);border-radius:16px;padding:14px 16px;margin:10px 0}
-.transcript-card .tc-head{display:flex;align-items:center;gap:9px;width:100%;text-align:left}
+.transcript-card{border:1px solid var(--border);background:var(--panel);border-radius:22px;padding:12px 16px;margin:10px 0;max-width:92%}
+.transcript-card .tc-head{display:flex;align-items:center;gap:9px;width:100%;text-align:left;font-size:15px;white-space:nowrap;min-height:44px}
+.transcript-card .tc-head>*{flex:none}
+.transcript-card .tc-head .tc-spacer{flex:1;min-width:0}
+.tc-summary{font-size:14px;color:var(--muted);line-height:1.55;margin-top:7px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .badge{font-size:11px;border:1px solid var(--border);border-radius:999px;padding:1px 8px;color:var(--muted);flex:none}
 .tc-turn{font-size:14px;line-height:1.55;padding:6px 0;border-top:1px solid var(--border)}
 .tc-turn .who{font-weight:600;font-size:12.5px}
@@ -195,6 +199,14 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 .step-detail{background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:13px 15px;margin:6px 0 10px;font-size:14px;line-height:1.6}
 .step-detail .log{font-family:"JetBrains Mono",monospace;font-size:12.5px;color:var(--muted);white-space:pre-wrap;margin-top:8px}
 .preview-box{border:1px solid var(--border);border-radius:10px;padding:11px 13px;margin-top:10px;background:var(--panel)}
+.agent-list{margin-bottom:18px}
+.agent-item{border:1px solid var(--border);background:var(--panel);border-radius:14px;padding:12px 14px;margin-bottom:9px}
+.agent-item .ttl{font-weight:600;font-size:14.5px;margin-bottom:3px;word-break:break-word}
+.agent-item .meta{font-size:12.5px;color:var(--muted);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.agent-log{font-family:"JetBrains Mono",monospace;font-size:12px;color:var(--muted);white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-top:9px;max-height:260px;overflow-y:auto;line-height:1.55}
+.agent-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.agent-actions .btn{padding:6px 12px;font-size:13px}
+.subtask .agent-actions{margin-left:27px}
 /* ---------- studio drawer ---------- */
 #studio{position:fixed;top:0;right:0;height:100dvh;width:min(520px,100vw);background:var(--sidebar);border-left:1px solid var(--border);z-index:50;transform:translateX(105%);transition:transform .22s ease;display:flex;flex-direction:column;box-shadow:var(--shadow)}
 #studio.open{transform:none}
@@ -245,6 +257,10 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 .call-turn.anda{background:var(--bubble);margin-left:44px}
 .call-turn.luma{margin-right:44px}
 .call-turn .who{font-size:11px;color:var(--muted);display:block}
+.msg.provisional{opacity:.65;font-style:italic}
+.voice-note{font-size:11.5px;color:var(--muted);margin-top:3px}
+.msg.user .voice-note{text-align:right}
+#sidebar-scrim{display:none}
 .call-turn.interim{opacity:.6;font-style:italic}
 #call-controls{display:flex;gap:8px;flex:none;align-items:center;margin-top:14px;flex-wrap:wrap;justify-content:center}
 .call-btn{border:1px solid var(--border);background:var(--panel);border-radius:999px;padding:9px 14px;font-size:13.5px;display:flex;gap:8px;align-items:center}
@@ -254,15 +270,27 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 #split-bar.open{display:flex}
 #split-bar .grow{flex:1;min-width:0}
 #split-bar .last{font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#orb{position:fixed;width:60px;height:60px;border-radius:50%;background:#171717;color:#f6f6f6;border:2px solid #f6f6f6;z-index:90;display:none;flex-direction:column;align-items:center;justify-content:center;cursor:grab;box-shadow:var(--shadow);touch-action:none;user-select:none;-webkit-user-select:none}
-html[data-theme="light"] #orb{background:#171717;color:#f6f6f6;border-color:#171717}
+/* Compact floating call cluster: ONE combined vertical pill —
+   L avatar at top, timer badge, then end/mute/expand in the same
+   rounded container. Small footprint, chat usable behind. */
+#orb{position:fixed;z-index:90;display:none;flex-direction:column;align-items:center;gap:2px;width:56px;background:var(--panel);border:1px solid var(--border);border-radius:999px;box-shadow:var(--shadow);padding:6px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
 #orb.open{display:flex}
-#orb .t{font-size:10.5px;font-family:"JetBrains Mono",monospace;line-height:1.1}
-#orb .l{font-size:15px;font-weight:700;line-height:1.1;font-family:"Plus Jakarta Sans",sans-serif}
-#orb .dot{position:absolute;top:3px;right:3px;width:10px;height:10px;border-radius:50%;background:#f6f6f6;animation:pulse 1.2s infinite}
+#orb:active{cursor:grabbing}
+#orb-avatar{position:relative;width:44px;height:44px;flex:none;border-radius:50%;background:#171717;color:#f6f6f6;border:2px solid var(--border);display:flex;align-items:center;justify-content:center;transition:transform .2s,border-color .2s}
+#orb-avatar .l{font-size:20px;font-weight:700;line-height:1;font-family:"Plus Jakarta Sans",sans-serif}
+#orb-avatar .dot{position:absolute;top:1px;right:1px;width:9px;height:9px;border-radius:50%;background:#f6f6f6;border:2px solid #171717;animation:pulse 1.2s infinite}
+#orb.speaking #orb-avatar{border-color:var(--accent);transform:scale(1.06)}
+#orb-status{font-size:10px;font-family:"JetBrains Mono",monospace;color:var(--muted);background:var(--panel2);border-radius:999px;padding:1px 6px;line-height:1.4;white-space:nowrap}
+.orb-sep{width:24px;height:1px;background:var(--border);margin:3px 0;flex:none}
+.orb-btn{width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:var(--text)}
+.orb-btn:hover{background:var(--hover)}
+.orb-btn svg{width:21px;height:21px}
+.orb-btn.end{color:var(--danger)}
+.orb-btn.end svg{transform:rotate(135deg)}
+.orb-btn.muted{background:var(--accent);color:var(--on-accent)}
 /* ---------- bottom nav / modal / toast ---------- */
-#bottom-nav{display:none;flex:none;border-top:1px solid var(--border);background:var(--sidebar);padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
-#bottom-nav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--muted);padding:6px 0;border-radius:10px;position:relative}
+#bottom-nav{display:flex;flex:none;justify-content:center;gap:4px;border-top:1px solid var(--border);background:var(--sidebar);padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
+#bottom-nav button{flex:0 1 140px;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--muted);padding:6px 0;border-radius:10px;position:relative}
 #bottom-nav button.active{color:var(--text);font-weight:600}
 #bottom-nav svg{width:21px;height:21px}
 #bottom-nav .nb-badge{position:absolute;top:2px;right:calc(50% - 19px);background:var(--accent);color:var(--on-accent);font-size:10px;font-weight:700;border-radius:999px;min-width:17px;height:17px;display:flex;align-items:center;justify-content:center;padding:0 4px}
@@ -291,13 +319,15 @@ html[data-theme="light"] #orb{background:#171717;color:#f6f6f6;border-color:#171
 .settings-row{display:flex;align-items:center;justify-content:space-between;gap:14px;border:1px solid var(--border);background:var(--panel);border-radius:15px;padding:15px 17px;margin-bottom:11px}
 .settings-row .desc{font-size:13px;color:var(--muted);margin-top:2px;line-height:1.5}
 @media (max-width:767px){
-  #sidebar{position:fixed;top:0;left:0;height:100dvh;transform:translateX(-105%);transition:transform .22s ease;width:272px!important;box-shadow:var(--shadow)}
+  #sidebar{position:fixed;top:0;left:0;height:100dvh;transform:translateX(-105%);transition:transform .22s ease;width:272px!important;box-shadow:var(--shadow);z-index:95}
   #sidebar.mobile-open{transform:none}
+  #sidebar-scrim{display:block;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:94;opacity:0;pointer-events:none;transition:opacity .22s ease}
+  #sidebar-scrim.open{opacity:1;pointer-events:auto}
   #sidebar.hidden{display:flex}
   #hamburger{display:inline-flex}
   #breadcrumb{display:none}
   #sidebar-toggle{display:none}
-  #brand-center{position:static;transform:none}
+  #brand-center{display:none}
   #panggil-btn{margin-left:auto}
   #bottom-nav{display:flex}
   .starter-grid{grid-template-columns:1fr}
@@ -310,6 +340,7 @@ html[data-theme="light"] #orb{background:#171717;color:#f6f6f6;border-color:#171
 <body>
 <div id="app">
   <aside id="sidebar"></aside>
+  <div id="sidebar-scrim" aria-hidden="true"></div>
   <div id="main">
     <header id="topbar">
       <button class="icon-btn" id="hamburger" aria-label="Buka menu"></button>
@@ -347,7 +378,14 @@ html[data-theme="light"] #orb{background:#171717;color:#f6f6f6;border-color:#171
   <div id="call-controls"></div>
   <div id="call-resize" role="button" aria-label="Ubah ukuran"></div>
 </div>
-<div id="orb" role="button" aria-label="Kembali ke panggilan"><span class="dot"></span><span class="l">L</span><span class="t" id="orb-timer">00:00</span></div>
+<div id="orb" role="group" aria-label="Panggilan Luma melayang">
+  <button id="orb-avatar" aria-label="Perbesar panggilan"><span class="dot"></span><span class="l">L</span></button>
+  <span id="orb-status">00:00</span>
+  <span class="orb-sep"></span>
+  <button class="orb-btn end" id="orb-end" aria-label="Akhiri panggilan"></button>
+  <button class="orb-btn" id="orb-mute" aria-label="Bisukan mikrofon" aria-pressed="false"></button>
+  <button class="orb-btn" id="orb-expand" aria-label="Perbesar panggilan"></button>
+</div>
 <div id="modal-back"><div id="modal"></div></div>
 <div id="toast"></div>
 <div id="login-gate" role="dialog" aria-label="Masuk ke Luma">
@@ -367,6 +405,7 @@ function ic(p){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor
 var ICON={
  phone:ic('<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.37 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.33 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/>'),
  mic:ic('<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>'),
+ micOff:ic('<line x1="2" y1="2" x2="22" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" y1="19" x2="12" y2="22"/>'),
  plus:ic('<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>'),
  send:ic('<line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>'),
  stop:ic('<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>'),
@@ -402,7 +441,7 @@ var ICON={
  file:ic('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>'),
  download:ic('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>')
 };
-var STATUS_LABEL={menunggu:"Menunggu",berjalan:"Berjalan",selesai:"Selesai",gagal:"Gagal",dihentikan:"Dihentikan"};
+var STATUS_LABEL={antre:"Antre",menunggu:"Menunggu",berjalan:"Berjalan",selesai:"Selesai",gagal:"Gagal",dihentikan:"Dihentikan"};
 function statusIcon(s){
   if(s==="selesai")return ICON.check;
   if(s==="berjalan")return '<span class="spin" style="display:inline-flex">'+ICON.loader+'</span>';
@@ -568,14 +607,14 @@ function normalizeState(raw){
     prefs:Object.assign({},seed.prefs,(raw.prefs&&typeof raw.prefs==="object")?raw.prefs:{}),
     actionLedger:Array.isArray(raw.actionLedger)?raw.actionLedger.slice(-200):[]
   };
-  var validStatus={menunggu:1,berjalan:1,selesai:1,gagal:1,dihentikan:1};
+  var validStatus={antre:1,menunggu:1,berjalan:1,selesai:1,gagal:1,dihentikan:1};
   s.threads.forEach(function(t){
     if(!Array.isArray(t.messages))t.messages=[];
     t.messages.forEach(function(m){
       if(Array.isArray(m.subtasks))m.subtasks.forEach(function(x){
         if(!validStatus[x.status])x.status="menunggu";
         if(typeof x.progress!=="number")x.progress=0;
-        if(x.status==="berjalan")x.status="menunggu";
+        if(x.status==="berjalan"||x.status==="antre")x.status="menunggu";
       });
     });
   });
@@ -584,7 +623,7 @@ function normalizeState(raw){
     t.steps.forEach(function(x){
       if(!validStatus[x.status])x.status="menunggu";
       if(typeof x.progress!=="number")x.progress=0;
-      if(x.status==="berjalan")x.status="menunggu";
+      if(x.status==="berjalan"||x.status==="antre")x.status="menunggu";
     });
   });
   if(!s.spaces.some(function(x){return x.id===s.prefs.activeSpaceId;}))s.prefs.activeSpaceId=s.spaces[0].id;
@@ -601,9 +640,38 @@ var state;
 try{state=normalizeState(JSON.parse(localStorage.getItem(LS_KEY)||"null"));}
 catch(e){state=lumaActEnsureRevs(seedState());}
 var temporaryThread=null; /* never persisted */
+var lastSavedJson=null;
 function save(){
-  try{localStorage.setItem(LS_KEY,JSON.stringify(state));}catch(e){}
+  try{
+    /* Provisional voice bubbles are live-only: never persisted. */
+    var copy=JSON.parse(JSON.stringify(state));
+    copy.threads.forEach(function(t){
+      t.messages=(t.messages||[]).filter(function(m){return !m.provisional;});
+    });
+    var json=JSON.stringify(copy);
+    if(json===lastSavedJson)return; /* no mutation: no overwrite */
+    lastSavedJson=json;
+    localStorage.setItem(LS_KEY,json);
+  }catch(e){}
 }
+/* Multi-tab: adopt another tab's saved state instead of clobbering
+   it on the next poll/save. Provisional voice bubbles survive. */
+window.addEventListener("storage",function(e){
+  if(e.key!==LS_KEY||!e.newValue||e.newValue===lastSavedJson)return;
+  try{
+    var prov=[];
+    state.threads.forEach(function(t){
+      (t.messages||[]).forEach(function(m){
+        if(m.provisional)prov.push({threadId:t.id,msg:m});});});
+    state=normalizeState(JSON.parse(e.newValue));
+    lastSavedJson=e.newValue;
+    prov.forEach(function(p){
+      var t=threadById(p.threadId);
+      if(t&&!t.messages.some(function(m){return m.id===p.msg.id;}))
+        t.messages.push(p.msg);});
+    render();
+  }catch(err){}
+});
 function activeSpace(){return state.spaces.filter(function(s){return s.id===state.prefs.activeSpaceId;})[0]||state.spaces[0];}
 function activeThread(){
   if(temporaryThread&&state.prefs.activeThreadId===temporaryThread.id)return temporaryThread;
@@ -636,6 +704,13 @@ function confirmModal(title,body,confirmLabel,onOk){
   $("#modal-cancel").onclick=closeModal;
   $("#modal-ok").onclick=function(){closeModal();onOk();};
 }
+function setMobileSidebar(open){
+  $("#sidebar").classList.toggle("mobile-open",!!open);
+  var scrim=$("#sidebar-scrim");
+  if(scrim)scrim.classList.toggle("open",!!open);
+  var hb=$("#hamburger");
+  if(hb)hb.setAttribute("aria-expanded",open?"true":"false");
+}
 /* ================= navigation ================= */
 var searchQuery="";
 function setView(v){state.prefs.view=v;save();render();}
@@ -644,7 +719,7 @@ function openThread(id){
   state.prefs.activeThreadId=id;
   if(t.spaceId)state.prefs.activeSpaceId=t.spaceId;
   state.prefs.view="chat";save();render();
-  $("#sidebar").classList.remove("mobile-open");
+  setMobileSidebar(false);
   scrollChatBottom();
 }
 function scrollChatBottom(){var v=$("#view");requestAnimationFrame(function(){v.scrollTop=v.scrollHeight;});}
@@ -654,7 +729,7 @@ function newThread(spaceId,groupId,temporary){
   if(temporary){temporaryThread=t;}
   else{state.threads.unshift(t);}
   state.prefs.activeThreadId=t.id;state.prefs.view="chat";save();render();
-  $("#sidebar").classList.remove("mobile-open");
+  setMobileSidebar(false);
   $("#composer-input").focus();
   return t;
 }
@@ -872,8 +947,17 @@ function renderTopbar(){
   $("#breadcrumb").innerHTML="<b>Luma</b> / "+esc(space?space.name:"")+" / "+esc(t?t.title:"");
   $("#panggil-btn").classList.toggle("live",call.active);
   var nav=$("#bottom-nav");
+  var linkedTaskIds={};
+  Object.keys(liveAgents).forEach(function(id){
+    var a=liveAgents[id];
+    if((a.status==="berjalan"||a.status==="antre")&&a.taskId)
+      linkedTaskIds[a.taskId]=1;
+  });
   var activeTasks=state.tasks.filter(function(tk){
-    return tk.steps.some(function(s){return s.status==="berjalan"||s.status==="menunggu";});
+    return !linkedTaskIds[tk.id]&&tk.steps.some(function(s){
+      return s.status==="berjalan"||s.status==="menunggu"||s.status==="antre";});
+  }).length+liveAgentList().filter(function(a){
+    return a.status==="berjalan"||a.status==="antre";
   }).length;
   var items=[
     ["chat","Chat",ICON.chat,0],
@@ -909,34 +993,78 @@ function subtasksHtml(msg){
   var h="<div class='subtasks'>";
   msg.subtasks.forEach(function(s){
     var open=!!expandedSubtasks[s.id];
+    var agent=s.agentId?liveAgents[s.agentId]:null;
+    var status=agent?agent.status:s.status;
+    var label=STATUS_LABEL[status]||status;
+    if(agent&&(status==="berjalan"||status==="antre"))
+      label+=" · "+fmtElapsed(agentElapsedMs(agent));
+    if(agent&&status==="antre"&&agent.queuePosition)
+      label+=" · posisi "+agent.queuePosition;
     h+="<div class='subtask'><button class='subtask-head' data-subtask='"+s.id+"'>"+
-      "<span class='st-ic'>"+statusIcon(s.status)+"</span>"+
+      "<span class='st-ic'>"+statusIcon(status)+"</span>"+
       "<span style='flex:1;min-width:0'>"+esc(s.title)+"</span>"+
-      "<span class='st-label'>"+STATUS_LABEL[s.status]+"</span>"+
+      "<span class='st-label'>"+esc(label)+"</span>"+
       (open?ICON.chevD:ICON.chevR)+"</button>";
-    if(s.status==="berjalan")h+="<div class='progress'><i style='width:"+Math.round(s.progress||0)+"%'></i></div>";
+    if(status==="berjalan")h+="<div class='progress'><i style='width:"+Math.round(s.progress||0)+"%'></i></div>";
     if(open){
-      h+="<div class='detail'>"+esc(s.detail||"Tidak ada detail tambahan.")+"</div>";
-      if(s.status==="gagal")h+="<button class='retry-btn' data-retry='"+msg.id+":"+s.id+"'>Coba lagi</button>";
+      var detail=agent?agentLastLog(agent,8):(s.detail||"Tidak ada detail tambahan.");
+      h+="<div class='detail' style='white-space:pre-wrap'>"+esc(detail||"Menunggu log agen…")+"</div>";
+      if(agent){
+        h+="<div class='agent-actions'>"+
+          "<button class='btn' data-agent-open='"+agent.agentId+"'>Lihat di Tugas</button>";
+        if(status==="berjalan"||status==="antre")
+          h+="<button class='btn' data-agent-stop='"+agent.agentId+"'>Stop agen</button>";
+        h+="</div>";
+      }else if(s.status==="gagal"){
+        h+="<button class='retry-btn' data-retry='"+msg.id+":"+s.id+"'>Coba lagi</button>";
+      }
     }
     h+="</div>";
   });
   return h+"</div>";
 }
+/* Deterministic extractive call summary (no API call): first user
+   intent + actions that actually succeeded + last Luma outcome,
+   Bahasa Indonesia. Actions come only from recorded successful
+   action results (call.actions), never inferred from transcript
+   words — "jangan hapus thread ini", a cancelled confirm, or a
+   failed action must not read as executed. */
+function callSummaryText(turns,actions){
+  var clean=function(s,n){s=String(s||"").replace(/\\s+/g," ").trim();
+    return s.length>n?s.slice(0,n-1).trim()+"…":s;};
+  /* Append a period only when the text does not already end with
+     sentence punctuation (avoids "berhenti di situ.." / "…."). */
+  var sentence=function(s){return /[.!?…]$/.test(s)?s:s+".";};
+  var user=turns.filter(function(t){return t.speaker==="Anda"&&t.text;});
+  var luma=turns.filter(function(t){return t.speaker!=="Anda"&&t.text;});
+  var acts=[];
+  (actions||[]).forEach(function(a){
+    var s=clean(a&&a.summary?a.summary:a,90).replace(/[.!?…]+$/,"");
+    if(s&&acts.indexOf(s)<0)acts.push(s);
+  });
+  if(!turns.length)return"Panggilan berakhir tanpa percakapan tercatat.";
+  if(!user.length)return sentence("Luma menyapa"+
+    (luma.length?": "+clean(luma[0].text,110):""));
+  var out=sentence("Anda meminta: "+clean(user[0].text,100));
+  if(acts.length)out+=" Aksi selesai: "+acts.join("; ")+".";
+  if(luma.length)out+=" "+sentence("Luma: "+clean(luma[luma.length-1].text,120));
+  return out;
+}
 function transcriptCardHtml(msg){
   var tr=msg.transcript;
   var open=!!expandedSubtasks[msg.id];
-  var h="<div class='transcript-card'><button class='tc-head' data-transcript='"+msg.id+"'>"+
-    ICON.phone+"<span style='font-weight:600'>Transkrip Panggilan</span>"+
-    "<span class='mono' style='color:var(--muted);font-size:13px'>"+fmtClock(tr.durationSec)+"</span>"+
-    "<span class='badge'>"+(tr.source==="live"?"Transkripsi langsung":"Simulasi")+"</span>"+
-    "<span style='flex:1'></span>"+(open?ICON.chevD:ICON.chevR)+"</button>";
-  if(!open&&tr.turns.length){
-    var first=tr.turns[0];
-    h+="<div style='font-size:13.5px;color:var(--muted);margin-top:7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'>"+
-      esc(first.speaker)+": "+esc(first.text)+"</div>";
+  var summary=tr.summary||callSummaryText(tr.turns||[]);
+  var h="<div class='transcript-card'><button class='tc-head' data-transcript='"+msg.id+
+    "' aria-expanded='"+(open?"true":"false")+"'>"+
+    ICON.phone+"<span style='font-weight:600'>Panggilan berakhir</span>"+
+    "<span class='mono' style='color:var(--muted);font-size:13px'>· "+fmtClock(tr.durationSec)+"</span>"+
+    "<span class='badge'>"+(tr.source==="live"?"Langsung":"Simulasi")+"</span>"+
+    "<span class='tc-spacer'></span>"+(open?ICON.chevD:ICON.chevR)+"</button>";
+  if(!open){
+    h+="<div class='tc-summary'>"+esc(summary)+"</div>";
   }
   if(open){
+    h+="<div class='tc-summary' style='-webkit-line-clamp:unset'>"+esc(summary)+"</div>";
     tr.turns.forEach(function(turn){
       h+="<div class='tc-turn'><span class='who'>"+esc(turn.speaker)+"</span>"+
         "<span class='at'>"+fmtClock(turn.atSec)+"</span><div>"+esc(turn.text)+"</div></div>";
@@ -951,8 +1079,16 @@ function messageHtml(msg){
   if(msg.transcript){
     return "<div class='msg luma'>"+transcriptCardHtml(msg)+"</div>";
   }
+  if(msg.provisional){
+    return "<div class='msg "+(msg.role==="user"?"user":"luma")+" provisional'>"+
+      (msg.role==="user"
+        ?"<div class='bubble'>"+esc(msg.text)+"</div>"
+        :"<div class='body'>"+esc(msg.text)+"</div>")+
+      "<div class='voice-note'>Suara · sementara…</div></div>";
+  }
   if(msg.role==="user"){
     return "<div class='msg user'><div class='bubble'>"+esc(msg.text)+"</div>"+
+      (msg.voice?"<div class='voice-note'>Suara</div>":"")+
       "<div class='msg-actions'>"+
       "<button data-msg-act='copy' data-id='"+msg.id+"'>"+ICON.copy+"Salin</button>"+
       "<button data-msg-act='edit' data-id='"+msg.id+"'>"+ICON.edit+"Edit</button></div></div>";
@@ -986,6 +1122,7 @@ function renderChat(view){
     h+="<div class='empty-hero'><div class='logo'>L</div><h1>Halo, saya Luma</h1>"+
       "<p>Asisten suara &amp; chat Anda. Ketik pesan, atau ketuk Panggil untuk bicara.</p></div>"+
       "<div class='starter-grid'>"+STARTERS.map(function(s,i){
+        if(s.act==="call"&&call.active)return ""; /* no duplicate call entry while call active */
         return "<button class='starter' data-starter='"+i+"'><div class='cat'>"+s.cat+"</div><div class='txt'>"+esc(s.txt)+"</div></button>";
       }).join("")+"</div>";
   }else{
@@ -1012,6 +1149,12 @@ function renderChat(view){
       var parts=b.dataset.retry.split(":");
       retrySubtask(parts[0],parts[1]);
     };
+  });
+  view.querySelectorAll("[data-agent-open]").forEach(function(b){
+    b.onclick=function(){openAgentDetail(b.dataset.agentOpen);};
+  });
+  view.querySelectorAll("[data-agent-stop]").forEach(function(b){
+    b.onclick=function(){stopLiveAgent(b.dataset.agentStop);};
   });
   view.querySelectorAll("[data-msg-act]").forEach(function(b){
     b.onclick=function(){messageAction(b.dataset.msgAct,b.dataset.id);};
@@ -1118,20 +1261,61 @@ var selectedTaskId=null;
 var selectedStepId=null;
 function taskStatus(t){
   if(t.steps.some(function(s){return s.status==="berjalan";}))return "berjalan";
+  if(t.steps.some(function(s){return s.status==="antre";}))return "antre";
   if(t.steps.some(function(s){return s.status==="gagal";}))return "gagal";
   if(t.steps.length&&t.steps.every(function(s){return s.status==="selesai";}))return "selesai";
   if(t.steps.some(function(s){return s.status==="dihentikan";}))return "dihentikan";
   return "menunggu";
 }
+var expandedAgents={};
+function agentListHtml(){
+  var agents=liveAgentList();
+  var running=agents.filter(function(a){return a.status==="berjalan";}).length;
+  var queued=agents.filter(function(a){return a.status==="antre";}).length;
+  var h="<div class='agent-list'><h2 style='font-size:17px;margin-bottom:4px'>Agen langsung</h2>"+
+    "<p style='color:var(--muted);font-size:13.5px;margin-bottom:12px'>"+
+    running+" berjalan · "+queued+" antre · agen berjalan paralel, hasil muncul di thread asal.</p>";
+  if(!agents.length)
+    h+="<p style='color:var(--muted);font-size:14px'>Belum ada agen. Minta Luma mengerjakan tugas lewat chat atau suara.</p>";
+  agents.forEach(function(a){
+    var open=!!expandedAgents[a.agentId];
+    var live=a.status==="berjalan"||a.status==="antre";
+    h+="<div class='agent-item' id='agent-"+a.agentId+"'>"+
+      "<button class='subtask-head' data-agent-toggle='"+a.agentId+"'>"+
+      "<span class='st-ic'>"+statusIcon(a.status)+"</span>"+
+      "<span style='flex:1;min-width:0'><span class='ttl'>"+esc(a.task)+"</span></span>"+
+      "<span class='st-label'>"+esc(STATUS_LABEL[a.status]||a.status)+
+      (live?" · <span data-agent-elapsed='"+a.agentId+"'>"+
+        fmtElapsed(agentElapsedMs(a))+"</span>":"")+
+      (a.status==="antre"&&a.queuePosition?" · posisi "+a.queuePosition:"")+
+      "</span>"+(open?ICON.chevD:ICON.chevR)+"</button>"+
+      "<div class='meta'><span>Agen "+esc(a.agentId)+"</span>"+
+      (a.source?"<span>via "+esc(a.source)+"</span>":"")+
+      (a.threadTitle?"<span>thread: "+esc(a.threadTitle)+"</span>":"")+"</div>";
+    var last=agentLastLog(a,open?200:3);
+    if(last)h+="<div class='agent-log'>"+esc(last)+"</div>";
+    if(open){
+      if(a.brief)h+="<div class='preview-box'><div style='font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:5px'>Brief tugas</div><div style='font-size:14px;white-space:pre-wrap'>"+esc(a.brief)+"</div></div>";
+      if(a.result)h+="<div class='preview-box'><div style='font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:5px'>Hasil</div><div style='font-size:14px;white-space:pre-wrap'>"+esc(a.result)+"</div></div>";
+      if(a.error)h+="<div class='preview-box'><div style='font-size:14px'>Catatan: "+esc(a.error)+"</div></div>";
+      if(a.files&&a.files.length)h+="<div class='meta' style='margin-top:8px'>File hasil: "+esc(a.files.map(function(f){return f.name;}).join(", "))+"</div>";
+    }
+    h+="<div class='agent-actions'>";
+    if(live)h+="<button class='btn' data-agent-stop='"+a.agentId+"'>Stop agen</button>";
+    if(a.threadId)h+="<button class='btn' data-agent-thread='"+a.agentId+"'>Buka thread</button>";
+    h+="</div></div>";
+  });
+  return h+"</div>";
+}
 function renderTugas(view){
-  var filters=["semua","menunggu","berjalan","selesai","gagal","dihentikan"];
+  var filters=["semua","antre","menunggu","berjalan","selesai","gagal","dihentikan"];
   var counts={semua:state.tasks.length};
   filters.slice(1).forEach(function(f){
     counts[f]=state.tasks.filter(function(t){return taskStatus(t)===f;}).length;
   });
   var list=state.tasks.filter(function(t){return taskFilter==="semua"||taskStatus(t)===taskFilter;})
     .slice().sort(function(a,b){
-      var rank={berjalan:0,gagal:1,menunggu:2,dihentikan:3,selesai:4};
+      var rank={berjalan:0,antre:1,gagal:2,menunggu:3,dihentikan:4,selesai:5};
       return rank[taskStatus(a)]-rank[taskStatus(b)]||b.createdAt-a.createdAt;
     });
   if(!list.some(function(t){return t.id===selectedTaskId;}))
@@ -1139,10 +1323,12 @@ function renderTugas(view){
   var sel=state.tasks.filter(function(t){return t.id===selectedTaskId;})[0]||null;
   if(sel&&!sel.steps.some(function(s){return s.id===selectedStepId;}))
     selectedStepId=sel.steps.length?sel.steps[0].id:null;
-  var h="<div id='tugas-layout'><div>"+
+  var h="<div style='max-width:1060px;margin:0 auto;padding:18px 16px 0'>"+
     "<h1 style='font-size:22px;margin-bottom:4px'>Tugas</h1>"+
+    agentListHtml()+"</div>"+
+    "<div id='tugas-layout' style='padding-top:0'><div>"+
     "<p style='color:var(--muted);font-size:14px;margin-bottom:14px'>"+state.tasks.length+" tugas · "+
-    counts.berjalan+" berjalan · "+counts.gagal+" gagal</p>"+
+    counts.berjalan+" berjalan · "+counts.antre+" antre · "+counts.gagal+" gagal</p>"+
     "<div class='chips'>"+filters.map(function(f){
       return "<button class='chip"+(taskFilter===f?" active":"")+"' data-filter='"+f+"'>"+
         (f==="semua"?"Semua":STATUS_LABEL[f])+" <span class='count'>"+counts[f]+"</span></button>";
@@ -1180,7 +1366,7 @@ function renderTugas(view){
           "<div style='font-size:14px'>"+esc(s.preview||s.detail||"Hasil akan muncul di sini setelah langkah selesai.")+"</div>"+
           "<button class='btn' style='margin-top:10px' data-copy-step='"+s.id+"'>Salin</button></div>";
         if(s.status==="gagal")h+="<button class='retry-btn' style='margin-left:0' data-retry-task='"+sel.id+":"+s.id+"'>Coba lagi</button>";
-        if(s.status==="berjalan"||s.status==="menunggu")
+        if(s.status==="berjalan"||s.status==="menunggu"||s.status==="antre")
           h+="<button class='retry-btn' style='margin-left:8px' data-cancel-task='"+sel.id+"'>Batalkan tugas</button>";
         h+="</div>";
       }
@@ -1189,6 +1375,21 @@ function renderTugas(view){
   }
   h+="</div></div>";
   view.innerHTML=h;
+  view.querySelectorAll("[data-agent-toggle]").forEach(function(b){
+    b.onclick=function(){
+      expandedAgents[b.dataset.agentToggle]=!expandedAgents[b.dataset.agentToggle];
+      renderView();
+    };
+  });
+  view.querySelectorAll("[data-agent-stop]").forEach(function(b){
+    b.onclick=function(){stopLiveAgent(b.dataset.agentStop);};
+  });
+  view.querySelectorAll("[data-agent-thread]").forEach(function(b){
+    b.onclick=function(){
+      var a=liveAgents[b.dataset.agentThread];
+      if(a&&a.threadId)openThread(a.threadId);
+    };
+  });
   view.querySelectorAll("[data-filter]").forEach(function(b){
     b.onclick=function(){taskFilter=b.dataset.filter;renderView();};
   });
@@ -1265,7 +1466,17 @@ function renderView(){
   renderTopbar();
 }
 /* ================= simulated agent ================= */
-var generating=null; /* {msgId, timers:[], taskId} */
+var generating=null; /* latest simulated job, for composer Stop */
+var generatingJobs={}; /* msgId -> job; parallel replies/agents */
+function finishGenerating(msgId){
+  var job=generatingJobs[msgId];
+  if(job){job.done=true;delete generatingJobs[msgId];}
+  if(generating&&generating.msgId===msgId){
+    var ids=Object.keys(generatingJobs);
+    generating=ids.length?generatingJobs[ids[ids.length-1]]:null;
+  }
+  updateComposerButtons();
+}
 function agentPlan(prompt){
   var p=prompt.toLowerCase();
   function st(title,detail,preview){return{id:uid("st"),title:title,status:"menunggu",detail:detail,progress:0,preview:preview||detail};}
@@ -1302,8 +1513,10 @@ function agentPlan(prompt){
 function runSubtasks(msg,task,onDone){
   var timers=[];
   var idx=0;
+  var job={msgId:msg.id,timers:timers,taskId:task?task.id:null,
+    threadId:null,stopped:false,done:false};
   function next(){
-    if(!generating||generating.msgId!==msg.id)return;
+    if(job.stopped)return;
     if(idx>=msg.subtasks.length){onDone();return;}
     var s=msg.subtasks[idx];
     s.status="berjalan";s.progress=8;
@@ -1323,29 +1536,37 @@ function runSubtasks(msg,task,onDone){
     },850+Math.random()*550);
     timers.push(done);
   }
-  generating={msgId:msg.id,timers:timers,taskId:task?task.id:null};
+  generatingJobs[msg.id]=job;
+  generating=job;
   updateComposerButtons();
   next();
 }
 function stopGenerating(){
   if(!generating)return;
-  generating.timers.forEach(function(t){clearTimeout(t);clearInterval(t);});
-  if(generating.agentId){
-    fetch("/api/agent/"+generating.agentId+"/stop",{method:"POST"}).catch(function(){});
-  }
-  var t=activeThread();
-  var msg=t?t.messages.filter(function(m){return m.id===generating.msgId;})[0]:null;
+  var job=generating;
+  job.stopped=true;
+  job.timers.forEach(function(t){clearTimeout(t);clearInterval(t);});
+  var msg=null;
+  state.threads.forEach(function(t){
+    t.messages.forEach(function(m){if(m.id===job.msgId)msg=m;});
+  });
+  if(temporaryThread)temporaryThread.messages.forEach(function(m){
+    if(m.id===job.msgId)msg=m;
+  });
   if(msg){
     msg.subtasks.forEach(function(s){
-      if(s.status==="berjalan"||s.status==="menunggu")s.status="dihentikan";
+      if(s.status==="berjalan"||s.status==="menunggu"||s.status==="antre")
+        s.status="dihentikan";
     });
     if(!msg.text)msg.text="Jawaban dihentikan.";
   }
-  var task=state.tasks.filter(function(x){return x.id===generating.taskId;})[0];
+  var task=state.tasks.filter(function(x){return x.id===job.taskId;})[0];
   if(task)task.steps.forEach(function(s){
-    if(s.status==="berjalan"||s.status==="menunggu")s.status="dihentikan";
+    if(s.status==="berjalan"||s.status==="menunggu"||s.status==="antre")
+      s.status="dihentikan";
   });
-  generating=null;save();render();updateComposerButtons();
+  finishGenerating(job.msgId);
+  save();render();updateComposerButtons();
   toast("Jawaban Luma dihentikan");
 }
 function replyWithPlan(thread,prompt){
@@ -1419,14 +1640,14 @@ function replyWithPlan(thread,prompt){
               msg.text=(msg.text?msg.text+"\\n\\n":"")+
                 (result.ok?"✓ ":"")+result.summary;
             }
-            generating=null;save();render();updateComposerButtons();
+            finishGenerating(msg.id);save();render();updateComposerButtons();
             scrollChatBottom();
           });
           return;
         }
       }
       msg.text=text;
-      generating=null;save();render();updateComposerButtons();scrollChatBottom();
+      finishGenerating(msg.id);save();render();updateComposerButtons();scrollChatBottom();
     };
     if(brainDone)finish();else brainPromise.then(finish);
   });
@@ -1510,6 +1731,30 @@ function handleCommand(thread,text){
        "). Topik terakhir: "+(msgs[msgs.length-1].text||"transkrip panggilan").slice(0,90);
     thread.messages.push({id:uid("m"),role:"luma",ts:Date.now(),text:summary});
     thread.updatedAt=Date.now();save();render();scrollChatBottom();
+    return true;
+  }
+  var navThread=trimmed.match(/^buka thread\\s+(.+)$/i);
+  if(navThread){
+    executeWorkspaceAction({action:"open_thread",actor:"user",
+      params:{threadName:navThread[1].trim()}},{toast:true});
+    return true;
+  }
+  var navSpace=trimmed.match(/^buka space\\s+(.+)$/i);
+  if(navSpace){
+    executeWorkspaceAction({action:"open_space",actor:"user",
+      params:{spaceName:navSpace[1].trim()}},{toast:true});
+    return true;
+  }
+  var navGroup=trimmed.match(/^buka grup\\s+(.+)$/i);
+  if(navGroup){
+    executeWorkspaceAction({action:"open_group",actor:"user",
+      params:{groupName:navGroup[1].trim()}},{toast:true});
+    return true;
+  }
+  var navView=trimmed.match(/^buka (chat|riwayat|tugas|pengaturan|studio)\\.?$/i);
+  if(navView){
+    executeWorkspaceAction({action:"open_view",actor:"user",
+      params:{view:navView[1].toLowerCase()}},{toast:true});
     return true;
   }
   if(/^buka studio\.?$/i.test(trimmed)){
@@ -1914,15 +2159,19 @@ function renderStudio(){
 /* ================= call system =================
    Protected differentiator: call state lives outside view rendering,
    so switching pages/threads/spaces never ends the call. Views:
-   float (floating window, default) / overlay (fullscreen) /
-   split (docked bar) / orb (60px floating, z-90). Confirm modal z-100 stays above. */
+   orb (compact Muse-style floating icon, default on start, z-90) /
+   float (floating window) / overlay (fullscreen) / split (docked bar).
+   Confirm modal z-100 stays above. */
 var call={
-  active:false,view:"float",startedAt:0,timerInt:null,waveInt:null,
+  active:false,view:"orb",startedAt:0,timerInt:null,waveInt:null,
   source:"simulasi",statusLabel:"Siaga / Simulasi",note:"",
   turns:[], /* {speaker,text,atSec,final} */
+  actions:[], /* successful action summaries only, for the call summary */
   ws:null,stream:null,micCtx:null,processor:null,muted:false,
   playCtx:null,playHead:0,sources:[],simTimers:[],connectTimer:null,
-  micLevel:0,threadId:null
+  micLevel:0,threadId:null,
+  mirrorProv:{}, /* speaker -> msgId provisional bubble in chat */
+  mirrorSeenFinals:{} /* turnId -> 1, dedupe replayed final events only */
 };
 function callElapsed(){return call.active?Math.floor((Date.now()-call.startedAt)/1000):0;}
 function relayWsUrl(){
@@ -1939,12 +2188,13 @@ function renderCallChrome(){
   overlay.classList.toggle("full",call.view==="overlay");
   if(call.active&&call.view==="float")applyCallWindow();
   orb.classList.toggle("open",call.active&&call.view==="orb");
+  if(call.active&&call.view==="orb")clampOrb();
   split.classList.toggle("open",call.active&&call.view==="split");
   $("#panggil-btn").classList.toggle("live",call.active);
   if(!call.active)return;
   var t=fmtClock(callElapsed());
   $("#call-timer").textContent=t;
-  $("#orb-timer").textContent=t;
+  renderOrb();
   $("#call-status").innerHTML="<span class='badge' style='font-size:12.5px;padding:3px 12px'>"+esc(call.statusLabel)+"</span>"+
     (call.note?"<div style='font-size:12.5px;color:var(--muted);margin-top:6px'>"+esc(call.note)+"</div>":"");
   /* split bar */
@@ -1963,6 +2213,37 @@ function renderCallChrome(){
   renderCallTurns();
   renderCallControls();
 }
+/* Short labels so status + timer fit the pill without truncation
+   ("Mendengarkan… · 00:03" clipped at 148px; pill now 164px). */
+function orbStatusText(){
+  if(call.muted)return "Mikrofon bisu";
+  if(isSpeaking())return "Luma bicara";
+  if(call.statusLabel==="Menghubungkan…")return "Menghubungkan";
+  if(call.statusLabel==="Koneksi terputus")return "Terputus";
+  if(call.statusLabel==="Siaga / Simulasi")return "Simulasi";
+  return "Mendengarkan";
+}
+function renderOrb(){
+  var orb=$("#orb");
+  orb.classList.toggle("speaking",isSpeaking());
+  /* Tiny badge shows the timer; full status lives in aria/title. */
+  $("#orb-status").textContent=fmtClock(callElapsed());
+  var label="Panggilan Luma melayang · "+orbStatusText()+" · "+fmtClock(callElapsed());
+  orb.setAttribute("aria-label",label);orb.title=label;
+  $("#orb-end").innerHTML=ICON.phone;
+  var mute=$("#orb-mute");
+  mute.innerHTML=call.muted?ICON.micOff:ICON.mic;
+  mute.classList.toggle("muted",call.muted);
+  mute.setAttribute("aria-pressed",call.muted?"true":"false");
+  mute.setAttribute("aria-label",call.muted?"Nyalakan mikrofon":"Bisukan mikrofon");
+  $("#orb-expand").innerHTML=ICON.maximize;
+}
+function toggleMute(){
+  call.muted=!call.muted;
+  if(call.stream)call.stream.getAudioTracks().forEach(function(tr){tr.enabled=!call.muted;});
+  renderCallControls();renderOrb();
+  toast(call.muted?"Mikrofon dibisukan":"Mikrofon dinyalakan");
+}
 function renderCallTurns(){
   var box=$("#call-turns");
   box.innerHTML=call.turns.map(function(turn){
@@ -1980,12 +2261,7 @@ function renderCallControls(){
     "<button class='call-btn' id='call-expand'>"+(call.view==="overlay"?ICON.minimize+"Kecilkan":ICON.maximize+"Perbesar")+"</button>"+
     "<button class='call-btn' id='call-min'>"+ICON.minimize+"Perkecil</button>"+
     "<button class='call-btn end' id='call-end'>"+ICON.phone+"Akhiri panggilan</button>";
-  $("#call-mute").onclick=function(){
-    call.muted=!call.muted;
-    if(call.stream)call.stream.getAudioTracks().forEach(function(tr){tr.enabled=!call.muted;});
-    renderCallControls();
-    toast(call.muted?"Mikrofon dibisukan":"Mikrofon dinyalakan");
-  };
+  $("#call-mute").onclick=toggleMute;
   $("#call-split").onclick=function(){setCallView("split");};
   $("#call-expand").onclick=function(){setCallView(call.view==="overlay"?"float":"overlay");};
   $("#call-min").onclick=function(){setCallView("orb");};
@@ -1995,14 +2271,74 @@ function setCallView(v){
   call.view=v;renderCallChrome();
   if(v==="orb")toast("Panggilan berjalan di latar belakang · ketuk ikon untuk kembali");
 }
-function addCallTurn(speaker,text,atSec,final){
+function addCallTurn(speaker,text,atSec,final,turnId){
   var last=call.turns[call.turns.length-1];
-  if(last&&last.speaker===speaker&&!last.final){
+  if(last&&last.speaker===speaker&&!last.final&&
+     (!turnId||!last.turnId||last.turnId===turnId)){
     last.text=text;last.final=final;last.atSec=atSec;
-  }else{
-    call.turns.push({speaker:speaker,text:text,atSec:atSec,final:final});
+    if(turnId)last.turnId=turnId;
+  }else if(!(final&&turnId&&call.mirrorSeenFinals[turnId])){
+    call.turns.push({speaker:speaker,text:text,atSec:atSec,final:final,turnId:turnId});
   }
+  mirrorCallTurn(speaker,text,final,turnId);
   renderCallChrome();
+}
+/* Live voice turns mirror into the call thread chat in realtime:
+   interim updates one provisional bubble (never persisted), final
+   replaces it and saves. Posting stays in the call thread even if
+   the user switches threads mid-call. */
+function mirrorCallTurn(speaker,text,final,turnId){
+  text=String(text||"").trim();
+  if(!text||!call.threadId)return;
+  var thread=threadById(call.threadId);
+  if(!thread)return;
+  var role=speaker==="Anda"?"user":"luma";
+  var viewing=state.prefs.view==="chat"&&
+    state.prefs.activeThreadId===thread.id;
+  function provMsg(){
+    var msgId=call.mirrorProv[speaker];
+    if(!msgId)return null;
+    return thread.messages.filter(function(m){
+      return m.id===msgId;})[0]||null;
+  }
+  if(!final){
+    var pm=provMsg();
+    if(pm){pm.text=text;}
+    else{
+      var nm={id:uid("m"),role:role,text:text,ts:Date.now(),
+        voice:true,provisional:true};
+      thread.messages.push(nm);
+      call.mirrorProv[speaker]=nm.id;
+    }
+    if(viewing){renderView();scrollChatBottom();}
+    return;
+  }
+  /* final: dedupe only a replay of the same turn event (same turnId).
+     A separate utterance with identical text is a new turn and must
+     mirror again; events without a turnId are never text-deduped. */
+  if(turnId&&call.mirrorSeenFinals[turnId])return;
+  var fm=provMsg();
+  if(fm){
+    fm.text=text;delete fm.provisional;fm.ts=Date.now();
+  }else{
+    thread.messages.push({id:uid("m"),role:role,text:text,
+      ts:Date.now(),voice:true});
+  }
+  delete call.mirrorProv[speaker];
+  if(turnId)call.mirrorSeenFinals[turnId]=1;
+  thread.updatedAt=Date.now();
+  if(thread!==temporaryThread)save();
+  render();
+  if(viewing)scrollChatBottom();
+}
+function clearMirrorProvisional(){
+  var ids=Object.keys(call.mirrorProv).map(function(k){
+    return call.mirrorProv[k];});
+  if(!ids.length)return;
+  var thread=threadById(call.threadId);
+  if(thread)thread.messages=thread.messages.filter(function(m){
+    return ids.indexOf(m.id)<0;});
+  call.mirrorProv={};
 }
 /* ----- playback: gapless 24 kHz queue, instant barge-in flush ----- */
 function flushPlayback(){
@@ -2038,6 +2374,7 @@ function updateSpeaking(){
   var speaking=isSpeaking();
   $("#call-orb").classList.toggle("speaking",speaking);
   $("#speaking-ind").textContent=speaking?"Luma berbicara":"";
+  if(call.active)renderOrb();
   var ss=$("#split-speaking");
   if(ss)ss.textContent=speaking?"· Luma berbicara":"";
 }
@@ -2132,7 +2469,7 @@ function connectRelay(){
         startMicStreaming();
       }
     }else if(m.type==="transcript"){
-      addCallTurn(m.speaker,m.text,typeof m.atSec==="number"?m.atSec:callElapsed(),!!m.final);
+      addCallTurn(m.speaker,m.text,typeof m.atSec==="number"?m.atSec:callElapsed(),!!m.final,m.turnId);
       if(m.final&&m.speaker==="Anda"){
         var cmd=m.text.match(/buatkan tugas (.+?)\.?$/i)||m.text.match(/^buat tugas\s*:\s*(.+)$/i);
         if(cmd)handleCommand(activeThread()||newThread(),"Buat tugas: "+cmd[1]);
@@ -2147,6 +2484,8 @@ function connectRelay(){
       handleVoiceAgentStarted(m);
     }else if(m.type==="agent.done"){
       handleVoiceAgentDone(m);
+    }else if(m.type==="action.cancel"){
+      cancelConfirmAction(m.requestId);
     }else if(m.type==="action"){
       handleVoiceAction(ws,m.action);
     }else if(m.type==="error"){
@@ -2183,16 +2522,17 @@ function startCall(){
     call.micCtx=new (window.AudioContext||window.webkitAudioContext)();
     call.micCtx.resume();
   }catch(e){call.playCtx=null;call.micCtx=null;}
-  call.active=true;call.view="float";call.startedAt=Date.now();
-  call.turns=[];call.muted=false;call.source="simulasi";call.micLevel=0;
+  call.active=true;call.view="orb";call.startedAt=Date.now();
+  call.callId=uid("call");
+  call.turns=[];call.actions=[];call.muted=false;call.source="simulasi";call.micLevel=0;
+  call.mirrorProv={};call.mirrorSeenFinals={};
   var thread=activeThread()||newThread();
   call.threadId=thread.id;
   setCallStatus("Menghubungkan…","Menghubungkan ke relay suara");
-  renderCallChrome();
+  renderCallChrome();renderView(); /* drop duplicate call starter while active */
   call.timerInt=setInterval(function(){
-    var t=fmtClock(callElapsed());
-    $("#call-timer").textContent=t;
-    $("#orb-timer").textContent=t;
+    $("#call-timer").textContent=fmtClock(callElapsed());
+    renderOrb();
     updateSpeaking();
   },500);
   startWaveform();
@@ -2239,18 +2579,31 @@ function endCall(){
   $("#orb").classList.remove("open");
   $("#split-bar").classList.remove("open");
   $("#panggil-btn").classList.remove("live");
-  /* save transcript card */
+  /* save transcript card (live messages already mirrored in chat;
+     card stays as the summary record) */
+  clearMirrorProvisional();
   var thread=threadById(call.threadId)||activeThread();
-  if(thread&&finalTurns.length){
+  var already=thread&&call.callId&&thread.messages.some(function(m){
+    return m.transcript&&m.transcript.callId===call.callId;});
+  if(thread&&finalTurns.length&&!already){
     thread.messages.push({id:uid("m"),role:"luma",text:"",ts:Date.now(),
-      transcript:{durationSec:duration,source:source,turns:finalTurns}});
+      transcript:{callId:call.callId,durationSec:duration,source:source,
+        summary:callSummaryText(finalTurns,call.actions),
+        actions:call.actions.slice(),turns:finalTurns}});
     thread.updatedAt=Date.now();
     if(thread!==temporaryThread)save();
-    state.prefs.view="chat";
-    if(thread.spaceId)state.prefs.activeSpaceId=thread.spaceId;
-    state.prefs.activeThreadId=thread.id;
-    render();scrollChatBottom();
-    toast("Transkrip panggilan tersimpan di thread ini");
+    /* Stay where the user navigated during the call (e.g. a thread
+       created by voice) instead of snapping back to the call thread. */
+    var stay=activeThread();
+    if(!stay||stay.id===thread.id){
+      state.prefs.view="chat";
+      if(thread.spaceId)state.prefs.activeSpaceId=thread.spaceId;
+      state.prefs.activeThreadId=thread.id;
+      render();scrollChatBottom();
+    }else{
+      render();
+    }
+    toast("Ringkasan panggilan tersimpan di thread ini");
   }else{
     render();
     toast("Panggilan berakhir");
@@ -2354,13 +2707,98 @@ function wireCallWindow(){
     if(call.active&&call.view==="float")applyCallWindow();
   });
 }
-/* ----- draggable orb ----- */
-function wireOrb(){
+/* ----- Muse-style floating call icon: drag, persist, rail controls ----- */
+var ORB_KEY="luma_call_orb_v1";
+/* Pure clamp: keep the orb inside bounds {left,top,right,bottom},
+   where bottom is the safe-zone ceiling (above composer/bottom nav
+   and above the on-screen keyboard), not just the viewport edge.
+   4px side/top margin, 8px above the safe-zone ceiling. When the
+   safe zone is shorter than the orb, top wins (least-bad overlap). */
+function orbClampPos(x,y,w,h,b){
+  var maxX=Math.max(b.left+4,b.right-w-4);
+  var maxY=Math.max(b.top+4,b.bottom-h-8);
+  return{x:Math.max(b.left+4,Math.min(maxX,x)),
+    y:Math.max(b.top+4,Math.min(maxY,y))};
+}
+function orbSafeBounds(){
+  /* Visual viewport shrinks for the mobile keyboard even when the
+     layout viewport does not; fall back to innerWidth/Height. */
+  var vv=window.visualViewport;
+  var left=vv?vv.offsetLeft:0,top=vv?vv.offsetTop:0;
+  var right=left+(vv?vv.width:window.innerWidth);
+  var bottom=top+(vv?vv.height:window.innerHeight);
+  /* Composer + bottom nav are no-cover zones: the orb bottom must
+     stay above whichever visible one starts highest. Hidden
+     elements (other views) report a zero rect and are skipped. */
+  ["#composer-wrap","#bottom-nav"].forEach(function(sel){
+    var el=$(sel);if(!el)return;
+    var r=el.getBoundingClientRect();
+    if(r.width>0&&r.height>0&&r.top>top&&r.top<bottom)
+      bottom=Math.min(bottom,r.top);
+  });
+  return{left:left,top:top,right:right,bottom:bottom};
+}
+/* The user's preferred orb position, kept apart from the clamped
+   display coordinates in orb.style. clampOrb only writes the
+   display copy, so when the keyboard closes / viewport grows the
+   orb returns to the preferred spot instead of staying lifted. */
+var orbPref=null;
+function clampOrb(){
   var orb=$("#orb");
-  orb.style.right="18px";orb.style.bottom="96px";
-  var drag=null;
+  var w=orb.offsetWidth||56,h=orb.offsetHeight||212;
+  if(!orbPref){
+    var x=parseFloat(orb.style.left);if(!isFinite(x))x=orb.offsetLeft;
+    var y=parseFloat(orb.style.top);if(!isFinite(y))y=orb.offsetTop;
+    orbPref={x:x,y:y};
+  }
+  var p=orbClampPos(orbPref.x,orbPref.y,w,h,orbSafeBounds());
+  orb.style.left=p.x+"px";orb.style.top=p.y+"px";
+  orb.style.right="auto";orb.style.bottom="auto";
+}
+function placeOrb(){
+  var orb=$("#orb"),pos=null;
+  try{pos=JSON.parse(localStorage.getItem(ORB_KEY)||"null");}catch(e){}
+  if(pos&&isFinite(pos.x)&&isFinite(pos.y)){
+    orbPref={x:pos.x,y:pos.y};
+  }else{
+    /* Default bottom-right of the safe zone; clampOrb lifts the
+       display copy above composer/nav (the old innerHeight-270
+       overlapped) without moving the preferred spot. */
+    orbPref={x:Math.max(4,window.innerWidth-74),
+      y:Math.max(4,window.innerHeight-220)};
+  }
+  orb.style.right="auto";orb.style.bottom="auto";
+  /* Persisted positions are re-clamped into the safe zone too, so a
+     position saved on a taller viewport never covers the composer. */
+  clampOrb();
+}
+function saveOrbPos(){
+  if(!orbPref)return;
+  try{localStorage.setItem(ORB_KEY,JSON.stringify({x:orbPref.x,y:orbPref.y}));}catch(e){}
+}
+function wireOrb(){
+  var orb=$("#orb"),drag=null,suppressAvatarClick=0;
+  placeOrb();
+  /* Rail buttons act directly — end call without expanding. */
+  $("#orb-end").onclick=function(){endCall();};
+  $("#orb-mute").onclick=function(){toggleMute();};
+  $("#orb-expand").onclick=function(){setCallView("float");};
+  ["#orb-end","#orb-mute","#orb-expand"].forEach(function(sel){
+    $(sel).addEventListener("pointerdown",function(e){e.stopPropagation();});
+  });
+  /* Tap L avatar expands (keyboard click too; drag suppresses it). */
+  $("#orb-avatar").onclick=function(){
+    if(Date.now()-suppressAvatarClick<350)return;
+    setCallView("float");
+  };
+  /* Drag the whole combined cluster by any non-button area/avatar. */
   orb.addEventListener("pointerdown",function(e){
-    drag={x:e.clientX,y:e.clientY,left:orb.offsetLeft,top:orb.offsetTop,moved:false};
+    /* Drag from the preferred position, not the clamped display
+       copy, so a keyboard-lifted orb does not jump on drag. */
+    drag={x:e.clientX,y:e.clientY,
+      left:orbPref?orbPref.x:orb.offsetLeft,
+      top:orbPref?orbPref.y:orb.offsetTop,
+      moved:false,onAvatar:!!e.target.closest("#orb-avatar")};
     orb.setPointerCapture(e.pointerId);
   });
   orb.addEventListener("pointermove",function(e){
@@ -2368,15 +2806,37 @@ function wireOrb(){
     var dx=e.clientX-drag.x,dy=e.clientY-drag.y;
     if(Math.abs(dx)+Math.abs(dy)>6)drag.moved=true;
     if(drag.moved){
-      orb.style.left=Math.max(4,Math.min(window.innerWidth-64,drag.left+dx))+"px";
-      orb.style.top=Math.max(4,Math.min(window.innerHeight-64,drag.top+dy))+"px";
-      orb.style.right="auto";orb.style.bottom="auto";
+      orbPref={x:drag.left+dx,y:drag.top+dy};
+      clampOrb();
     }
   });
   orb.addEventListener("pointerup",function(){
-    if(drag&&!drag.moved)setCallView("float");
+    if(!drag)return;
+    if(drag.moved){saveOrbPos();suppressAvatarClick=Date.now();}
+    else if(drag.onAvatar)setCallView("float"); /* tap avatar expands */
     drag=null;
   });
+  orb.addEventListener("pointercancel",function(){drag=null;});
+  /* Re-clamp into the safe zone whenever the visible area or the
+     no-cover zones change: window resize, mobile keyboard
+     (visualViewport resize/scroll), composer growing with text,
+     bottom nav showing/hiding. Only the display copy is clamped;
+     orbPref is untouched, so the user's dragged spot returns when
+     space allows (keyboard closes); restore re-clamps anyway. */
+  var reclamp=function(){
+    if(call.active&&call.view==="orb")clampOrb();
+  };
+  window.addEventListener("resize",reclamp);
+  if(window.visualViewport){
+    window.visualViewport.addEventListener("resize",reclamp);
+    window.visualViewport.addEventListener("scroll",reclamp);
+  }
+  if(window.ResizeObserver){
+    var ro=new ResizeObserver(reclamp);
+    ["#composer-wrap","#bottom-nav"].forEach(function(sel){
+      var el=$(sel);if(el)ro.observe(el);
+    });
+  }
 }
 /* ================= access gate + Pi agent ================= */
 function checkAuth(){
@@ -2421,16 +2881,26 @@ function workspaceSnapshot(){
    Promise of the structured result for brain/Pi/voice callers. */
 var confirmQueue=[];
 var confirmOpen=false;
-function confirmActionCard(title,impact,actorLabel){
+function confirmActionCard(title,impact,actorLabel,requestId){
   return new Promise(function(resolve){
-    confirmQueue.push({title:title,impact:impact,actorLabel:actorLabel,resolve:resolve});
+    confirmQueue.push({title:title,impact:impact,actorLabel:actorLabel,
+      requestId:requestId,resolve:resolve});
     pumpConfirmQueue();
   });
+}
+var confirmCurrent=null;
+function cancelConfirmAction(requestId){
+  confirmQueue=confirmQueue.filter(function(job){
+    if(job.requestId===requestId){job.resolve(false);return false;}
+    return true;});
+  if(confirmCurrent&&confirmCurrent.requestId===requestId)
+    confirmCurrent.done(false);
 }
 function pumpConfirmQueue(){
   if(confirmOpen||!confirmQueue.length)return;
   confirmOpen=true;
   var job=confirmQueue.shift();
+  confirmCurrent=job;
   var items=(job.impact||[]).map(function(line){
     return "<li>"+esc(line)+"</li>";}).join("");
   openModal("<h3>"+esc(job.title||"Konfirmasi aksi")+"</h3>"+
@@ -2440,8 +2910,11 @@ function pumpConfirmQueue(){
     "<div class='row'><button class='btn' id='confirm-cancel'>Batal</button>"+
     "<button class='btn danger' id='confirm-ok'>Ya, lanjutkan</button></div>");
   function done(value){
+    if(confirmCurrent!==job)return;
+    confirmCurrent=null;
     closeModal();confirmOpen=false;job.resolve(value);pumpConfirmQueue();
   }
+  job.done=done;
   $("#confirm-cancel").onclick=function(){done(false);};
   $("#confirm-ok").onclick=function(){done(true);};
 }
@@ -2514,12 +2987,39 @@ function executeWorkspaceAction(rawAct,opts){
   function run(confirmed){
     var out=lumaActExecute(state,act,
       {now:Date.now(),uid:uid,confirmed:confirmed});
+    if(out.result.ok&&out.tier==="navigate"&&out.result.data){
+      var navData=out.result.data;
+      if(navData.groupId)collapsedGroups[navData.groupId]=false;
+      if(navData.view==="studio")openStudio("doc");
+      else closeStudio();
+      setMobileSidebar(false);
+    }
     save();render();
+    if(out.result.ok&&act.action==="create_thread"){
+      /* Created thread must be visible: clear sidebar search filter,
+         uncollapse its group, open it, scroll to its first message. */
+      searchQuery="";
+      var created=threadById(out.result.entityId);
+      if(created){
+        if(created.groupId)collapsedGroups[created.groupId]=false;
+        collapsedGroups["__none"]=false;
+        state.prefs.activeThreadId=created.id;
+        if(created.spaceId)state.prefs.activeSpaceId=created.spaceId;
+        state.prefs.view="chat";
+        save();render();scrollChatBottom();
+      }
+    }
+    if(out.result.ok&&out.tier==="navigate"&&out.result.data&&
+       out.result.data.view==="chat")scrollChatBottom();
     if(out.result.ok&&out.undo&&out.tier==="write"&&!opts.noUndo){
       var snap=out.undo;
       toast(out.result.summary,{actionLabel:"Urungkan",duration:8000,
         onAction:function(){
           lumaActRestore(state,snap);save();render();
+          /* An undone action no longer counts as done in the
+             running call's summary. */
+          if(call.active)call.actions=call.actions.filter(function(s){
+            return s!==out.result.summary;});
           toast("Perubahan diurungkan");
         }});
     }else if(opts.toast){
@@ -2530,7 +3030,7 @@ function executeWorkspaceAction(rawAct,opts){
   if(tierInfo.tier==="destructive"){
     if(opts.onPending)opts.onPending(tierInfo);
     return confirmActionCard(tierInfo.title,tierInfo.impact,
-      actorLabel(act.actor)).then(function(confirmed){
+      actorLabel(act.actor),act.requestId).then(function(confirmed){
       if(!confirmed){
         var denied={requestId:act.requestId,ok:false,reason:"denied",
           summary:"Aksi dibatalkan pengguna."};
@@ -2551,77 +3051,6 @@ function executePiAction(agentId,act){
       body:JSON.stringify(result)}).catch(function(){});
   });
 }
-/* ----- voice task execution (Gemini Live function calling) ----- */
-var voiceAgents={}; /* agentId -> {msgId,threadId,taskId,poll} */
-function handleVoiceAgentStarted(m){
-  var thread=threadById(call.threadId)||activeThread()||newThread();
-  var title="Agen Pi: "+String(m.task||"tugas").slice(0,60);
-  var msg={id:uid("m"),role:"luma",ts:Date.now(),
-    text:"Saya jalankan agen untuk mengerjakannya: "+String(m.task||"tugas"),
-    subtasks:[{id:uid("st"),title:title,status:"berjalan",
-      detail:"Agen Pi berjalan (diminta lewat suara)",progress:10}]};
-  thread.messages.push(msg);
-  thread.updatedAt=Date.now();
-  var task=null;
-  if(thread!==temporaryThread){
-    task={id:uid("task"),title:String(m.task||"Tugas agen").slice(0,80),
-      createdAt:Date.now(),steps:[{id:uid("st"),title:title,status:"berjalan",
-      detail:"Agen Pi berjalan",progress:10,preview:""}]};
-    state.tasks.unshift(task);
-  }
-  voiceAgents[m.agentId]={msgId:msg.id,threadId:thread.id,
-    taskId:task?task.id:null,poll:null};
-  save();render();scrollChatBottom();
-  toast("Agen mulai mengerjakan tugas");
-  /* Poll fallback: if the call ends before agent.done arrives over
-     the socket, the result still lands in the thread. */
-  var tries=0;
-  var poll=setInterval(function(){
-    tries++;
-    if(!voiceAgents[m.agentId]||tries>120){clearInterval(poll);return;}
-    fetch("/api/agent/"+m.agentId).then(function(r){return r.json();})
-    .then(function(info){
-      if(info&&(info.status==="selesai"||info.status==="gagal"||info.status==="dihentikan")){
-        clearInterval(poll);
-        handleVoiceAgentDone({agentId:m.agentId,status:info.status,
-          result:info.result,error:info.error});
-      }
-    }).catch(function(){});
-  },5000);
-  voiceAgents[m.agentId].poll=poll;
-}
-function handleVoiceAgentDone(m){
-  var rec=voiceAgents[m.agentId];
-  if(rec&&rec.poll)clearInterval(rec.poll);
-  delete voiceAgents[m.agentId];
-  var thread=rec?threadById(rec.threadId):null;
-  if(!thread)thread=threadById(call.threadId)||activeThread()||newThread();
-  var msg=rec?thread.messages.filter(function(x){return x.id===rec.msgId;})[0]:null;
-  var ok=m.status==="selesai";
-  var status=ok?"selesai":(m.status==="dihentikan"?"dihentikan":"gagal");
-  var text=(m.result||(ok?"Agen selesai tanpa hasil teks.":"Agen tidak menyelesaikan tugas."))+
-    (m.error?"\\n\\nCatatan: "+m.error:"");
-  if(msg){
-    if(msg.subtasks&&msg.subtasks[0]){
-      msg.subtasks[0].status=status;
-      msg.subtasks[0].progress=ok?100:msg.subtasks[0].progress;
-      msg.subtasks[0].detail=ok?"Agen selesai":"Agen "+status;
-    }
-    msg.text=text;
-  }else{
-    thread.messages.push({id:uid("m"),role:"luma",ts:Date.now(),text:text});
-  }
-  if(rec&&rec.taskId){
-    var task=state.tasks.filter(function(x){return x.id===rec.taskId;})[0];
-    if(task&&task.steps[0]){
-      task.steps[0].status=status;
-      task.steps[0].progress=ok?100:task.steps[0].progress;
-    }
-  }
-  thread.updatedAt=Date.now();
-  save();render();scrollChatBottom();
-  toast(ok?"Tugas agen selesai":"Tugas agen "+status);
-}
 function handleVoiceAction(ws,act){
   if(!act||!act.requestId)return;
   act.params=act.params||{};
@@ -2629,7 +3058,8 @@ function handleVoiceAction(ws,act){
   /* Thread actions without an explicit target mean the call thread,
      not whatever happens to be on screen. */
   var threadScoped={rename_thread:1,pin_thread:1,unpin_thread:1,
-    delete_thread:1,move_thread:1,summarize_thread:1,read_transcript:1};
+    delete_thread:1,move_thread:1,summarize_thread:1,read_transcript:1,
+    reply_thread:1};
   if(threadScoped[act.action]&&!act.params.threadId&&
      !act.params.threadName&&call.threadId)
     act.params.threadId=call.threadId;
@@ -2647,74 +3077,266 @@ function handleVoiceAction(ws,act){
       toast("Konfirmasi diperlukan di layar");
     }
   }).then(function(result){
-    if(result.ok&&!result.duplicate)toast(result.summary);
+    /* Only a successful, non-duplicate result counts as a done
+       action in the call summary; denied/failed never recorded. */
+    if(result.ok&&!result.duplicate&&call.active)
+      call.actions.push(result.summary||act.action);
+    if(result.ok&&!result.duplicate&&act.action!=="create_thread")
+      toast(result.summary);
     sendWs({type:"action.result",requestId:result.requestId,
       ok:result.ok,summary:result.summary,entityId:result.entityId,
       reason:result.reason,data:result.data});
   });
 }
+/* ----- voice task execution (Gemini Live function calling) ----- */
+/* ----- parallel live agents: registry, SSE + poll, Tugas list -----
+   Every agent (chat spawn, voice spawn, or discovered via
+   GET /api/agent) lives in liveAgents and updates independently:
+   SSE per agent for log/status/action/done, 2.5 s list poll as
+   fallback + discovery. Only agents spawned by this client
+   (owned) execute Pi action round-trips here. */
+var liveAgents={};
+var agentStreams={};
+function agentElapsedMs(a){
+  var start=a.status==="antre"?(a.queuedAt||a.createdAt||a.startedAt)
+    :(a.startedAt||a.createdAt||Date.now());
+  return Math.max(0,(a.endedAt||Date.now())-start);
+}
+function fmtElapsed(ms){
+  var sec=Math.floor(ms/1000);
+  if(sec<60)return sec+" dtk";
+  var m=Math.floor(sec/60),r=sec%60;
+  if(m<60)return m+" mnt "+(r<10?"0":"")+r+" dtk";
+  return Math.floor(m/60)+" jam "+(m%60)+" mnt";
+}
+function agentLastLog(a,n){
+  var lines=String(a.logTail||"").split("\\n").filter(function(x){return x.trim();});
+  return lines.slice(-(n||3)).join("\\n");
+}
+function liveAgentList(){
+  var rank={berjalan:0,antre:1,gagal:2,dihentikan:3,selesai:4,menunggu:1};
+  return Object.keys(liveAgents).map(function(id){return liveAgents[id];})
+    .sort(function(x,y){
+      return (rank[x.status]-rank[y.status])||
+        ((y.createdAt||y.startedAt||0)-(x.createdAt||x.startedAt||0));
+    });
+}
+function agentSignature(){
+  return liveAgentList().map(function(a){
+    return a.agentId+":"+a.status+":"+(a.logTail||"").length+":"+
+      (a.queuePosition||"")+":"+(a.result||"").length;
+  }).join("|");
+}
+function syncAgentLink(a){
+  if(!a.threadId&&!a.taskId)return;
+  var thread=a.threadId?threadById(a.threadId):null;
+  var msg=thread&&a.msgId?thread.messages.filter(function(x){
+    return x.id===a.msgId;})[0]:null;
+  var terminal=a.status==="selesai"||a.status==="gagal"||
+    a.status==="dihentikan";
+  var dirty=false;
+  function setIf(obj,key,value){
+    if(value!==undefined&&obj[key]!==value){obj[key]=value;dirty=true;}
+  }
+  if(msg&&msg.subtasks&&msg.subtasks[0]){
+    var sub=msg.subtasks[0];
+    setIf(sub,"agentId",a.agentId);
+    setIf(sub,"status",a.status);
+    setIf(sub,"detail",agentLastLog(a,8)||sub.detail);
+    if(a.status==="selesai")setIf(sub,"progress",100);
+  }
+  if(a.taskId){
+    var task=state.tasks.filter(function(x){return x.id===a.taskId;})[0];
+    if(task&&task.steps[0]){
+      setIf(task.steps[0],"status",a.status);
+      setIf(task.steps[0],"detail",agentLastLog(a,8)||task.steps[0].detail);
+      if(a.status==="selesai")setIf(task.steps[0],"progress",100);
+    }
+  }
+  if(terminal&&msg&&!a.resultSynced){
+    a.resultSynced=true;dirty=true;
+    var ok=a.status==="selesai";
+    var files=(a.files||[]).map(function(f){return f.name;}).join(", ");
+    msg.text=(a.result||(ok?"Agen selesai tanpa hasil teks."
+      :"Agen tidak menyelesaikan tugas."))+
+      (files?"\\n\\nFile hasil: "+files:"")+
+      (a.error?"\\n\\nCatatan: "+a.error:"");
+    if(thread)thread.updatedAt=Date.now();
+    if(!a.notified){
+      a.notified=true;
+      toast(ok?"Tugas agen selesai":"Tugas agen "+a.status);
+    }
+  }
+  if(dirty)save(); /* poll without mutation must not overwrite tabs */
+}
+function mergeLiveAgent(info,link){
+  if(!info||!info.agentId)return null;
+  var a=liveAgents[info.agentId]||{agentId:info.agentId};
+  ["task","brief","status","createdAt","queuedAt","startedAt","endedAt",
+   "queuePosition","logTail","result","error","files"].forEach(function(k){
+    if(info[k]!==undefined)a[k]=info[k];
+  });
+  if(link)Object.keys(link).forEach(function(k){a[k]=link[k];});
+  if(a.threadId&&!a.threadTitle){
+    var th=threadById(a.threadId);
+    if(th)a.threadTitle=th.title;
+  }
+  liveAgents[a.agentId]=a;
+  syncAgentLink(a);
+  ensureAgentStream(a);
+  return a;
+}
+function ensureAgentStream(a){
+  if(agentStreams[a.agentId])return;
+  if(a.status==="selesai"||a.status==="gagal"||a.status==="dihentikan")return;
+  var es;
+  try{es=new EventSource("/api/agent/"+a.agentId+"/events");}
+  catch(e){return;}
+  agentStreams[a.agentId]=es;
+  es.onmessage=function(ev){
+    var eid=Number(ev.lastEventId||0);
+    if(eid&&a.lastEventId&&eid<=a.lastEventId)return; /* replay dedupe */
+    if(eid)a.lastEventId=eid;
+    var e;try{e=JSON.parse(ev.data);}catch(err){return;}
+    var before=agentSignature();
+    if(e.type==="log"&&e.line){
+      a.logTail=((a.logTail||"")+e.line+"\\n").slice(-65536);
+    }else if(e.type==="status"&&e.status){
+      a.status=e.status;
+      if(e.status==="berjalan"&&!a.startedAt)a.startedAt=Date.now();
+    }else if(e.type==="action"&&e.action){
+      if(a.owned)executePiAction(a.agentId,e.action);
+    }else if(e.type==="done"){
+      es.close();delete agentStreams[a.agentId];
+      a.status=e.status||a.status;
+      if(e.result)a.result=e.result;
+      if(e.error)a.error=e.error;
+      a.endedAt=Date.now();
+      fetch("/api/agent/"+a.agentId).then(function(r){return r.json();})
+      .then(function(info){mergeLiveAgent(info);renderView();renderTopbar();})
+      .catch(function(){});
+    }
+    syncAgentLink(a);
+    if(agentSignature()!==before){renderView();renderTopbar();}
+  };
+  es.onerror=function(){/* EventSource retries; poll is fallback */};
+}
+function refreshLiveAgents(){
+  fetch("/api/agent").then(function(r){
+    if(!r.ok)throw new Error("agent list "+r.status);
+    return r.json();
+  }).then(function(d){
+    var before=agentSignature();
+    (d.agents||[]).forEach(function(info){mergeLiveAgent(info);});
+    if(agentSignature()!==before){renderView();renderTopbar();}
+  }).catch(function(){});
+}
+function stopLiveAgent(agentId){
+  fetch("/api/agent/"+agentId+"/stop",{method:"POST"})
+  .then(function(){toast("Menghentikan agen…");refreshLiveAgents();})
+  .catch(function(){toast("Gagal menghentikan agen");});
+}
+function openAgentDetail(agentId){
+  expandedAgents[agentId]=true;
+  setView("tugas");
+  setTimeout(function(){
+    var node=document.getElementById("agent-"+agentId);
+    if(node&&node.scrollIntoView)node.scrollIntoView({block:"start"});
+  },60);
+}
+function handleVoiceAgentStarted(m){
+  if(call.active)call.actions.push(
+    (m.status==="antre"?"Tugas agen masuk antrean: ":"Agen Pi dijalankan: ")+
+    String(m.task||"tugas"));
+  var thread=threadById(call.threadId)||activeThread()||newThread();
+  var title="Agen Pi: "+String(m.task||"tugas").slice(0,60);
+  var status=m.status==="antre"?"antre":"berjalan";
+  var msg={id:uid("m"),role:"luma",ts:Date.now(),
+    text:status==="antre"
+      ?"Tugas masuk antrean agen: "+String(m.task||"tugas")
+      :"Saya jalankan agen untuk mengerjakannya: "+String(m.task||"tugas"),
+    subtasks:[{id:uid("st"),title:title,status:status,agentId:m.agentId,
+      detail:status==="antre"?"Antre, menunggu slot agen kosong"
+        :"Agen Pi berjalan (diminta lewat suara)",progress:10}]};
+  thread.messages.push(msg);
+  thread.updatedAt=Date.now();
+  var task=null;
+  if(thread!==temporaryThread){
+    task={id:uid("task"),title:String(m.task||"Tugas agen").slice(0,80),
+      createdAt:Date.now(),steps:[{id:uid("st"),title:title,status:status,
+      detail:"Agen Pi "+status,progress:10,preview:""}]};
+    state.tasks.unshift(task);
+  }
+  mergeLiveAgent({agentId:m.agentId,task:String(m.task||"Tugas agen"),
+    status:status,queuePosition:m.queuePosition,createdAt:Date.now(),
+    queuedAt:Date.now(),startedAt:Date.now(),logTail:""},
+    {owned:true,source:"suara",threadId:thread.id,msgId:msg.id,
+     taskId:task?task.id:null,threadTitle:thread.title});
+  save();render();scrollChatBottom();
+  toast(status==="antre"?"Tugas agen masuk antrean":"Agen mulai mengerjakan tugas");
+}
+function handleVoiceAgentDone(m){
+  var a=mergeLiveAgent({agentId:m.agentId,status:m.status,
+    result:m.result,error:m.error,endedAt:Date.now()});
+  if(a&&!a.threadId){
+    var thread=threadById(call.threadId)||activeThread()||newThread();
+    thread.messages.push({id:uid("m"),role:"luma",ts:Date.now(),
+      text:m.result||"Agen selesai."});
+    thread.updatedAt=Date.now();
+    a.threadId=thread.id;a.threadTitle=thread.title;
+  }
+  save();render();scrollChatBottom();
+}
 function spawnAgent(thread,msg,task,act,introText){
-  msg.subtasks=[{id:uid("st"),title:"Agen Pi: "+String(act.task||"tugas").slice(0,60),
-    status:"berjalan",detail:"Menjalankan agen...",progress:10}];
+  var title="Agen Pi: "+String(act.task||"tugas").slice(0,60);
+  msg.subtasks=[{id:uid("st"),title:title,status:"menunggu",
+    detail:"Mengirim tugas ke agen…",progress:5}];
   msg.text=introText||"Saya jalankan agen untuk mengerjakannya.";
-  generating={msgId:msg.id,timers:[],taskId:task?task.id:null,agentId:null};
-  if(task)task.steps=[{id:uid("st"),title:msg.subtasks[0].title,status:"berjalan",
-    detail:"Agen Pi berjalan",progress:10,preview:""}];
+  if(task)task.steps=[{id:uid("st"),title:title,status:"menunggu",
+    detail:"Mengirim tugas ke agen…",progress:5,preview:""}];
+  /* Agent runs independently: composer is free for parallel spawns. */
+  finishGenerating(msg.id);
   save();render();updateComposerButtons();scrollChatBottom();
   fetch("/api/agent",{method:"POST",headers:{"content-type":"application/json"},
     body:JSON.stringify({task:String(act.task||"Tugas agen").slice(0,120),
-      brief:String(act.brief||act.task||"").slice(0,4000),snapshot:workspaceSnapshot()})})
+      brief:String(act.brief||act.task||"").slice(0,4000),
+      idempotencyKey:act.requestId||uid("spawn"),
+      snapshot:workspaceSnapshot()})})
   .then(function(r){
     if(r.status===401){checkAuth();throw new Error("belum_login");}
     if(r.status===503)throw new Error("gerbang_belum_siap");
-    if(r.status===429)throw new Error("agent_penuh");
+    if(r.status===429)throw new Error("agent_antre_penuh");
     if(!r.ok)throw new Error("agent "+r.status);
     return r.json();
   })
   .then(function(d){
-    var agentId=d.agentId;
-    if(generating&&generating.msgId===msg.id)generating.agentId=agentId;
-    var logLines=[];
-    var es=new EventSource("/api/agent/"+agentId+"/events");
-    es.onmessage=function(ev){
-      var e;try{e=JSON.parse(ev.data);}catch(err){return;}
-      var s=msg.subtasks[0];
-      if(e.type==="log"&&e.line){
-        logLines.push(e.line);if(logLines.length>8)logLines.shift();
-        s.detail=logLines.join("\\n");s.progress=Math.min(92,(s.progress||10)+4);
-        if(task&&task.steps[0]){task.steps[0].detail=s.detail;task.steps[0].progress=s.progress;}
-        save();renderView();
-      }else if(e.type==="action"&&e.action){
-        executePiAction(agentId,e.action);
-      }else if(e.type==="done"){
-        es.close();
-        var ok=e.status==="selesai";
-        s.status=ok?"selesai":(e.status==="dihentikan"?"dihentikan":"gagal");
-        s.progress=ok?100:s.progress;
-        if(task&&task.steps[0]){task.steps[0].status=s.status;task.steps[0].progress=s.progress;}
-        fetch("/api/agent/"+agentId).then(function(r){return r.json();}).then(function(info){
-          var files=(info.files||[]).map(function(f){return f.name;}).join(", ");
-          msg.text=(info.result||e.result||"Agen selesai tanpa hasil teks.")+
-            (files?"\\n\\nFile hasil: "+files:"")+
-            (info.error?"\\n\\nCatatan: "+info.error:"");
-          generating=null;save();render();updateComposerButtons();scrollChatBottom();
-        }).catch(function(){
-          msg.text=e.result||"Agen selesai.";
-          generating=null;save();render();updateComposerButtons();
-        });
-      }
-    };
-    es.onerror=function(){/* EventSource retries; done event closes */};
+    var status=d.status==="antre"?"antre":"berjalan";
+    msg.subtasks[0].agentId=d.agentId;
+    msg.subtasks[0].status=status;
+    msg.subtasks[0].detail=status==="antre"
+      ?"Antre posisi "+(d.queuePosition||"")+", menunggu slot agen kosong"
+      :"Agen Pi berjalan";
+    if(task&&task.steps[0])task.steps[0].status=status;
+    mergeLiveAgent({agentId:d.agentId,
+      task:String(act.task||"Tugas agen").slice(0,120),
+      brief:String(act.brief||act.task||"").slice(0,4000),
+      status:status,queuePosition:d.queuePosition,
+      createdAt:Date.now(),queuedAt:Date.now(),startedAt:Date.now(),
+      logTail:""},
+      {owned:true,source:"chat",threadId:thread.id,msgId:msg.id,
+       taskId:task?task.id:null,threadTitle:thread.title});
+    save();render();scrollChatBottom();
+    toast(status==="antre"?"Tugas agen masuk antrean":"Agen mulai mengerjakan tugas");
   })
   .catch(function(err){
     var s=msg.subtasks[0];s.status="gagal";
     s.detail=err.message==="gerbang_belum_siap"
       ?"Gerbang akses belum diatur di server (LUMA_ACCESS_PASSWORD)."
-      :err.message==="agent_penuh"?"Agen sedang penuh (maks 2 bersamaan)."
+      :err.message==="agent_antre_penuh"?"Antrean agen sedang penuh."
       :err.message==="belum_login"?"Silakan masuk dulu."
       :"Gagal menjalankan agen: "+err.message;
     if(task&&task.steps[0])task.steps[0].status="gagal";
-    generating=null;save();render();updateComposerButtons();
+    save();render();updateComposerButtons();
   });
 }
 /* ================= init ================= */
@@ -2730,7 +3352,9 @@ function init(){
   $("#hamburger").innerHTML=ICON.menu;
   $("#sidebar-toggle").innerHTML=ICON.panel;
   $("#panggil-ic").innerHTML=ICON.phone;
-  $("#hamburger").onclick=function(){$("#sidebar").classList.toggle("mobile-open");};
+  $("#hamburger").onclick=function(){setMobileSidebar(!$("#sidebar").classList.contains("mobile-open"));};
+  $("#sidebar-scrim").onclick=function(){setMobileSidebar(false);};
+  document.addEventListener("keydown",function(e){if(e.key==="Escape")setMobileSidebar(false);});
   $("#sidebar-toggle").onclick=cycleSidebar;
   $("#panggil-btn").onclick=startCall;
   document.addEventListener("keydown",function(e){
@@ -2745,6 +3369,17 @@ function init(){
   wireCallWindow();
   wireLogin();
   checkAuth();
+  refreshLiveAgents();
+  setInterval(refreshLiveAgents,2500);
+  /* Timer tick updates elapsed text only — a full renderView every
+     second breaks scroll/clicks on mobile. */
+  setInterval(function(){
+    if(state.prefs.view!=="tugas")return;
+    document.querySelectorAll("[data-agent-elapsed]").forEach(function(n){
+      var a=liveAgents[n.getAttribute("data-agent-elapsed")];
+      if(a)n.textContent=fmtElapsed(agentElapsedMs(a));
+    });
+  },1000);
   render();
   updateComposerButtons();
   scrollChatBottom();

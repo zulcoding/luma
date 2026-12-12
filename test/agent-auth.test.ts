@@ -11,7 +11,9 @@ import { MockUpstreamConnector } from "../src/upstream.ts";
 const ORIGIN = "https://luma.example";
 const servers: RelayServer[] = [];
 
-function startServer(opts: { password?: string } = {}): RelayServer {
+function startServer(
+  opts: { password?: string; agentMaxConcurrent?: number } = {},
+): RelayServer {
   const server = createRelayServer({
     port: 0,
     hostname: "127.0.0.1",
@@ -20,6 +22,7 @@ function startServer(opts: { password?: string } = {}): RelayServer {
     log: () => {},
     accessPassword: opts.password,
     agentRunner: "mock",
+    agentMaxConcurrent: opts.agentMaxConcurrent,
   });
   servers.push(server);
   return server;
@@ -177,32 +180,80 @@ describe("agent spawn (mock runner)", () => {
     expect(text).toContain("selesai");
   });
 
-  test("stop kills long agent; max 2 concurrent -> 429", async () => {
-    const server = startServer({ password: "kata-sandi-uji" });
+  test("queue: max 2 running, third antre, stop queued, next auto-starts", async () => {
+    const server = startServer({
+      password: "kata-sandi-uji",
+      agentMaxConcurrent: 2,
+    });
     const base = `http://127.0.0.1:${server.port}`;
     const { cookie } = await login(base, "kata-sandi-uji");
-    const spawnLong = () =>
-      fetch(`${base}/api/agent`, {
+    const spawnLong = async () => {
+      const res = await fetch(`${base}/api/agent`, {
         method: "POST",
         headers: { "content-type": "application/json", origin: ORIGIN, cookie },
         body: JSON.stringify({ task: "LAMA", brief: "LAMA sekali" }),
       });
-    const a = await (await spawnLong()).json();
-    const b = await (await spawnLong()).json();
-    const third = await spawnLong();
-    expect(third.status).toBe(429);
-    expect((await third.json()).error).toBe("agent_penuh");
-    for (const id of [a.agentId, b.agentId]) {
-      const stop = await fetch(`${base}/api/agent/${id}/stop`, {
-        method: "POST",
-        headers: { cookie },
-      });
-      expect(stop.status).toBe(200);
-      const info = await (
+      expect(res.status).toBe(202);
+      return res.json();
+    };
+    const infoOf = async (id: string) =>
+      (
         await fetch(`${base}/api/agent/${id}`, { headers: { cookie } })
       ).json();
-      expect(info.status).toBe("dihentikan");
-      expect(existsSync(`/tmp/luma-agent-${id}`)).toBe(false);
+    const a = await spawnLong();
+    const b = await spawnLong();
+    const c = await spawnLong();
+    expect(a.status).toBe("berjalan");
+    expect(b.status).toBe("berjalan");
+    expect(c.status).toBe("antre");
+    expect(c.queuePosition).toBe(1);
+
+    const health = await (await fetch(`${base}/healthz`)).json();
+    expect(health.agentsActive).toBe(2);
+    expect(health.agentsQueued).toBe(1);
+    expect(health.agentsMaxConcurrent).toBe(2);
+
+    const list = await (
+      await fetch(`${base}/api/agent`, { headers: { cookie } })
+    ).json();
+    expect(list.agents.length).toBe(3);
+    expect(list.agentsQueued).toBe(1);
+    expect(
+      list.agents.find((x: { agentId: string }) => x.agentId === c.agentId)
+        .status,
+    ).toBe("antre");
+
+    // Stop works for queued: never starts, slot accounting intact.
+    const stopC = await fetch(`${base}/api/agent/${c.agentId}/stop`, {
+      method: "POST",
+      headers: { origin: ORIGIN, cookie },
+    });
+    expect(stopC.status).toBe(200);
+    expect((await infoOf(c.agentId)).status).toBe("dihentikan");
+    expect((await (await fetch(`${base}/healthz`)).json()).agentsQueued).toBe(0);
+
+    // Queue another, then stop a running agent: queued auto-starts.
+    const d = await spawnLong();
+    expect(d.status).toBe("antre");
+    await fetch(`${base}/api/agent/${a.agentId}/stop`, {
+      method: "POST",
+      headers: { origin: ORIGIN, cookie },
+    });
+    let dInfo = await infoOf(d.agentId);
+    for (let i = 0; i < 50 && dInfo.status !== "berjalan"; i++) {
+      await Bun.sleep(100);
+      dInfo = await infoOf(d.agentId);
+    }
+    expect(dInfo.status).toBe("berjalan");
+    expect((await infoOf(a.agentId)).status).toBe("dihentikan");
+    expect(existsSync(`/tmp/luma-agent-${a.agentId}`)).toBe(false);
+
+    for (const id of [b.agentId, d.agentId]) {
+      await fetch(`${base}/api/agent/${id}/stop`, {
+        method: "POST",
+        headers: { origin: ORIGIN, cookie },
+      });
+      expect((await infoOf(id)).status).toBe("dihentikan");
     }
   });
 });
