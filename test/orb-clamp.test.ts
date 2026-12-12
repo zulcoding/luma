@@ -12,9 +12,9 @@ function loadClamp(): (
   if (!m) throw new Error("orbClampPos not in served page");
   return new Function(m[0] + ";return orbClampPos;")();
 }
-function loadSummary(): (turns: any[]) => string {
+function loadSummary(): (turns: any[], actions?: any[]) => string {
   const m = APP_PAGE_HTML.match(
-    /function callSummaryText\(turns\)\{[\s\S]*?\n\}/,
+    /function callSummaryText\(turns,actions\)\{[\s\S]*?\n\}/,
   );
   if (!m) throw new Error("callSummaryText not in served page");
   return new Function(m[0] + ";return callSummaryText;")();
@@ -61,13 +61,34 @@ describe("orb safe-zone clamp (visual sweep blocking fix)", () => {
       .toEqual({ x: 100, y: 100 });
   });
 
+  test("keyboard open then close: preferred spot returns (Dot P3)", () => {
+    const f = loadClamp();
+    // Preferred spot low on a tall viewport; clamp is display-only,
+    // so the same preferred input is reused after each resize.
+    const pref = { x: 330, y: 620 };
+    const tall = { left: 0, top: 0, right: 390, bottom: 705 };
+    const keyboard = { left: 0, top: 0, right: 390, bottom: 361 };
+    expect(f(pref.x, pref.y, W, H, tall).y).toBe(485); // lifted above nav
+    const lifted = f(pref.x, pref.y, W, H, keyboard);
+    expect(lifted.y + H).toBeLessThanOrEqual(361 - 8);
+    // Keyboard closes: clamping the untouched preference restores
+    // the tall-viewport display position, not the lifted one.
+    expect(f(pref.x, pref.y, W, H, tall).y).toBe(485);
+    expect(pref).toEqual({ x: 330, y: 620 });
+  });
+
   test("served wiring: safe bounds, visualViewport, ResizeObserver", () => {
     expect(APP_PAGE_HTML).toContain("function orbSafeBounds()");
     expect(APP_PAGE_HTML).toContain('"#composer-wrap","#bottom-nav"');
     expect(APP_PAGE_HTML).toContain("window.visualViewport.addEventListener(\"resize\",reclamp)");
     expect(APP_PAGE_HTML).toContain("window.visualViewport.addEventListener(\"scroll\",reclamp)");
     expect(APP_PAGE_HTML).toContain("new ResizeObserver(reclamp)");
-    expect(APP_PAGE_HTML).toContain("orbClampPos(x,y,w,h,orbSafeBounds())");
+    expect(APP_PAGE_HTML).toContain("orbClampPos(orbPref.x,orbPref.y,w,h,orbSafeBounds())");
+    // Preferred position is separate from clamped display coords:
+    // drag/save use orbPref, clampOrb never overwrites it.
+    expect(APP_PAGE_HTML).toContain("var orbPref=null;");
+    expect(APP_PAGE_HTML).toContain("orbPref={x:drag.left+dx,y:drag.top+dy}");
+    expect(APP_PAGE_HTML).toContain("JSON.stringify({x:orbPref.x,y:orbPref.y})");
     // placeOrb re-clamps persisted/default positions.
     expect(APP_PAGE_HTML).toContain("Persisted positions are re-clamped");
   });

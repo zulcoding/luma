@@ -1024,8 +1024,12 @@ function subtasksHtml(msg){
   return h+"</div>";
 }
 /* Deterministic extractive call summary (no API call): first user
-   intent + actions mentioned + last Luma outcome, Bahasa Indonesia. */
-function callSummaryText(turns){
+   intent + actions that actually succeeded + last Luma outcome,
+   Bahasa Indonesia. Actions come only from recorded successful
+   action results (call.actions), never inferred from transcript
+   words — "jangan hapus thread ini", a cancelled confirm, or a
+   failed action must not read as executed. */
+function callSummaryText(turns,actions){
   var clean=function(s,n){s=String(s||"").replace(/\\s+/g," ").trim();
     return s.length>n?s.slice(0,n-1).trim()+"…":s;};
   /* Append a period only when the text does not already end with
@@ -1033,20 +1037,16 @@ function callSummaryText(turns){
   var sentence=function(s){return /[.!?…]$/.test(s)?s:s+".";};
   var user=turns.filter(function(t){return t.speaker==="Anda"&&t.text;});
   var luma=turns.filter(function(t){return t.speaker!=="Anda"&&t.text;});
+  var acts=[];
+  (actions||[]).forEach(function(a){
+    var s=clean(a&&a.summary?a.summary:a,90).replace(/[.!?…]+$/,"");
+    if(s&&acts.indexOf(s)<0)acts.push(s);
+  });
   if(!turns.length)return"Panggilan berakhir tanpa percakapan tercatat.";
   if(!user.length)return sentence("Luma menyapa"+
     (luma.length?": "+clean(luma[0].text,110):""));
-  var all=turns.map(function(t){return t.text;}).join(" ").toLowerCase();
-  var acts=[];
-  if(/buat(kan)? thread|thread baru/.test(all))acts.push("membuat thread");
-  if(/pin|sematkan/.test(all))acts.push("menyematkan thread");
-  if(/hapus/.test(all))acts.push("menghapus");
-  if(/ganti nama|rename/.test(all))acts.push("mengganti nama");
-  if(/tugas|agent|agen|riset/.test(all))acts.push("menjalankan tugas agen");
-  if(/kategori|grup|pindahkan/.test(all))acts.push("mengategorikan thread");
-  if(/buka thread|buka space|buka tugas|buka studio/.test(all))acts.push("membuka halaman");
   var out=sentence("Anda meminta: "+clean(user[0].text,100));
-  if(acts.length)out+=" Aksi: "+acts.join(", ")+".";
+  if(acts.length)out+=" Aksi selesai: "+acts.join("; ")+".";
   if(luma.length)out+=" "+sentence("Luma: "+clean(luma[luma.length-1].text,120));
   return out;
 }
@@ -2166,6 +2166,7 @@ var call={
   active:false,view:"orb",startedAt:0,timerInt:null,waveInt:null,
   source:"simulasi",statusLabel:"Siaga / Simulasi",note:"",
   turns:[], /* {speaker,text,atSec,final} */
+  actions:[], /* successful action summaries only, for the call summary */
   ws:null,stream:null,micCtx:null,processor:null,muted:false,
   playCtx:null,playHead:0,sources:[],simTimers:[],connectTimer:null,
   micLevel:0,threadId:null,
@@ -2523,7 +2524,7 @@ function startCall(){
   }catch(e){call.playCtx=null;call.micCtx=null;}
   call.active=true;call.view="orb";call.startedAt=Date.now();
   call.callId=uid("call");
-  call.turns=[];call.muted=false;call.source="simulasi";call.micLevel=0;
+  call.turns=[];call.actions=[];call.muted=false;call.source="simulasi";call.micLevel=0;
   call.mirrorProv={};call.mirrorSeenFinals={};
   var thread=activeThread()||newThread();
   call.threadId=thread.id;
@@ -2587,7 +2588,8 @@ function endCall(){
   if(thread&&finalTurns.length&&!already){
     thread.messages.push({id:uid("m"),role:"luma",text:"",ts:Date.now(),
       transcript:{callId:call.callId,durationSec:duration,source:source,
-        summary:callSummaryText(finalTurns),turns:finalTurns}});
+        summary:callSummaryText(finalTurns,call.actions),
+        actions:call.actions.slice(),turns:finalTurns}});
     thread.updatedAt=Date.now();
     if(thread!==temporaryThread)save();
     /* Stay where the user navigated during the call (e.g. a thread
@@ -2736,12 +2738,20 @@ function orbSafeBounds(){
   });
   return{left:left,top:top,right:right,bottom:bottom};
 }
+/* The user's preferred orb position, kept apart from the clamped
+   display coordinates in orb.style. clampOrb only writes the
+   display copy, so when the keyboard closes / viewport grows the
+   orb returns to the preferred spot instead of staying lifted. */
+var orbPref=null;
 function clampOrb(){
   var orb=$("#orb");
   var w=orb.offsetWidth||56,h=orb.offsetHeight||212;
-  var x=parseFloat(orb.style.left);if(!isFinite(x))x=orb.offsetLeft;
-  var y=parseFloat(orb.style.top);if(!isFinite(y))y=orb.offsetTop;
-  var p=orbClampPos(x,y,w,h,orbSafeBounds());
+  if(!orbPref){
+    var x=parseFloat(orb.style.left);if(!isFinite(x))x=orb.offsetLeft;
+    var y=parseFloat(orb.style.top);if(!isFinite(y))y=orb.offsetTop;
+    orbPref={x:x,y:y};
+  }
+  var p=orbClampPos(orbPref.x,orbPref.y,w,h,orbSafeBounds());
   orb.style.left=p.x+"px";orb.style.top=p.y+"px";
   orb.style.right="auto";orb.style.bottom="auto";
 }
@@ -2749,12 +2759,13 @@ function placeOrb(){
   var orb=$("#orb"),pos=null;
   try{pos=JSON.parse(localStorage.getItem(ORB_KEY)||"null");}catch(e){}
   if(pos&&isFinite(pos.x)&&isFinite(pos.y)){
-    orb.style.left=pos.x+"px";orb.style.top=pos.y+"px";
+    orbPref={x:pos.x,y:pos.y};
   }else{
-    /* Default bottom-right of the safe zone; clampOrb lifts it
-       above composer/nav (the old innerHeight-270 overlapped). */
-    orb.style.left=Math.max(4,window.innerWidth-74)+"px";
-    orb.style.top=Math.max(4,window.innerHeight-220)+"px";
+    /* Default bottom-right of the safe zone; clampOrb lifts the
+       display copy above composer/nav (the old innerHeight-270
+       overlapped) without moving the preferred spot. */
+    orbPref={x:Math.max(4,window.innerWidth-74),
+      y:Math.max(4,window.innerHeight-220)};
   }
   orb.style.right="auto";orb.style.bottom="auto";
   /* Persisted positions are re-clamped into the safe zone too, so a
@@ -2762,8 +2773,8 @@ function placeOrb(){
   clampOrb();
 }
 function saveOrbPos(){
-  var orb=$("#orb");
-  try{localStorage.setItem(ORB_KEY,JSON.stringify({x:orb.offsetLeft,y:orb.offsetTop}));}catch(e){}
+  if(!orbPref)return;
+  try{localStorage.setItem(ORB_KEY,JSON.stringify({x:orbPref.x,y:orbPref.y}));}catch(e){}
 }
 function wireOrb(){
   var orb=$("#orb"),drag=null,suppressAvatarClick=0;
@@ -2782,7 +2793,11 @@ function wireOrb(){
   };
   /* Drag the whole combined cluster by any non-button area/avatar. */
   orb.addEventListener("pointerdown",function(e){
-    drag={x:e.clientX,y:e.clientY,left:orb.offsetLeft,top:orb.offsetTop,
+    /* Drag from the preferred position, not the clamped display
+       copy, so a keyboard-lifted orb does not jump on drag. */
+    drag={x:e.clientX,y:e.clientY,
+      left:orbPref?orbPref.x:orb.offsetLeft,
+      top:orbPref?orbPref.y:orb.offsetTop,
       moved:false,onAvatar:!!e.target.closest("#orb-avatar")};
     orb.setPointerCapture(e.pointerId);
   });
@@ -2791,8 +2806,7 @@ function wireOrb(){
     var dx=e.clientX-drag.x,dy=e.clientY-drag.y;
     if(Math.abs(dx)+Math.abs(dy)>6)drag.moved=true;
     if(drag.moved){
-      orb.style.left=(drag.left+dx)+"px";
-      orb.style.top=(drag.top+dy)+"px";
+      orbPref={x:drag.left+dx,y:drag.top+dy};
       clampOrb();
     }
   });
@@ -2806,9 +2820,9 @@ function wireOrb(){
   /* Re-clamp into the safe zone whenever the visible area or the
      no-cover zones change: window resize, mobile keyboard
      (visualViewport resize/scroll), composer growing with text,
-     bottom nav showing/hiding. The clamped position is NOT saved,
-     so the user's dragged spot returns when space allows; restore
-     re-clamps anyway. */
+     bottom nav showing/hiding. Only the display copy is clamped;
+     orbPref is untouched, so the user's dragged spot returns when
+     space allows (keyboard closes); restore re-clamps anyway. */
   var reclamp=function(){
     if(call.active&&call.view==="orb")clampOrb();
   };
@@ -3002,6 +3016,10 @@ function executeWorkspaceAction(rawAct,opts){
       toast(out.result.summary,{actionLabel:"Urungkan",duration:8000,
         onAction:function(){
           lumaActRestore(state,snap);save();render();
+          /* An undone action no longer counts as done in the
+             running call's summary. */
+          if(call.active)call.actions=call.actions.filter(function(s){
+            return s!==out.result.summary;});
           toast("Perubahan diurungkan");
         }});
     }else if(opts.toast){
@@ -3059,6 +3077,10 @@ function handleVoiceAction(ws,act){
       toast("Konfirmasi diperlukan di layar");
     }
   }).then(function(result){
+    /* Only a successful, non-duplicate result counts as a done
+       action in the call summary; denied/failed never recorded. */
+    if(result.ok&&!result.duplicate&&call.active)
+      call.actions.push(result.summary||act.action);
     if(result.ok&&!result.duplicate&&act.action!=="create_thread")
       toast(result.summary);
     sendWs({type:"action.result",requestId:result.requestId,
@@ -3223,6 +3245,9 @@ function openAgentDetail(agentId){
   },60);
 }
 function handleVoiceAgentStarted(m){
+  if(call.active)call.actions.push(
+    (m.status==="antre"?"Tugas agen masuk antrean: ":"Agen Pi dijalankan: ")+
+    String(m.task||"tugas"));
   var thread=threadById(call.threadId)||activeThread()||newThread();
   var title="Agen Pi: "+String(m.task||"tugas").slice(0,60);
   var status=m.status==="antre"?"antre":"berjalan";
