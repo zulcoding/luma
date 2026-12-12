@@ -100,7 +100,8 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 #panggil-btn{display:flex;align-items:center;gap:7px;background:var(--accent);color:var(--on-accent);border-radius:999px;padding:8px 16px;font-weight:600;font-size:14px;flex:none}
 #panggil-btn svg{width:15px;height:15px}
 #panggil-btn .dot{width:8px;height:8px;border-radius:50%;background:var(--on-accent);display:none}
-#panggil-btn.live .dot{display:block;animation:pulse 1.2s infinite}
+/* call active: orb/panel rail owns call controls, hide topbar Panggil (no double) */
+#panggil-btn.live{display:none}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
 #hamburger{display:none}
 #view{flex:1;overflow-y:auto;min-height:0}
@@ -144,8 +145,11 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 .studio-card:hover{background:var(--panel2)}
 .studio-card .kind{font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted)}
 .studio-card .ttl{font-weight:600;font-size:15px}
-.transcript-card{border:1px solid var(--border);background:var(--panel);border-radius:16px;padding:14px 16px;margin:10px 0}
-.transcript-card .tc-head{display:flex;align-items:center;gap:9px;width:100%;text-align:left}
+.transcript-card{border:1px solid var(--border);background:var(--panel);border-radius:22px;padding:12px 16px;margin:10px 0;max-width:92%}
+.transcript-card .tc-head{display:flex;align-items:center;gap:9px;width:100%;text-align:left;font-size:15px;white-space:nowrap;min-height:44px}
+.transcript-card .tc-head>*{flex:none}
+.transcript-card .tc-head .tc-spacer{flex:1;min-width:0}
+.tc-summary{font-size:14px;color:var(--muted);line-height:1.55;margin-top:7px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .badge{font-size:11px;border:1px solid var(--border);border-radius:999px;padding:1px 8px;color:var(--muted);flex:none}
 .tc-turn{font-size:14px;line-height:1.55;padding:6px 0;border-top:1px solid var(--border)}
 .tc-turn .who{font-weight:600;font-size:12.5px}
@@ -266,12 +270,24 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 #split-bar.open{display:flex}
 #split-bar .grow{flex:1;min-width:0}
 #split-bar .last{font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#orb{position:fixed;width:60px;height:60px;border-radius:50%;background:#171717;color:#f6f6f6;border:2px solid #f6f6f6;z-index:90;display:none;flex-direction:column;align-items:center;justify-content:center;cursor:grab;box-shadow:var(--shadow);touch-action:none;user-select:none;-webkit-user-select:none}
-html[data-theme="light"] #orb{background:#171717;color:#f6f6f6;border-color:#171717}
+/* Compact floating call cluster: ONE combined vertical pill —
+   L avatar at top, timer badge, then end/mute/expand in the same
+   rounded container. Small footprint, chat usable behind. */
+#orb{position:fixed;z-index:90;display:none;flex-direction:column;align-items:center;gap:2px;width:56px;background:var(--panel);border:1px solid var(--border);border-radius:999px;box-shadow:var(--shadow);padding:6px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
 #orb.open{display:flex}
-#orb .t{font-size:10.5px;font-family:"JetBrains Mono",monospace;line-height:1.1}
-#orb .l{font-size:15px;font-weight:700;line-height:1.1;font-family:"Plus Jakarta Sans",sans-serif}
-#orb .dot{position:absolute;top:3px;right:3px;width:10px;height:10px;border-radius:50%;background:#f6f6f6;animation:pulse 1.2s infinite}
+#orb:active{cursor:grabbing}
+#orb-avatar{position:relative;width:44px;height:44px;flex:none;border-radius:50%;background:#171717;color:#f6f6f6;border:2px solid var(--border);display:flex;align-items:center;justify-content:center;transition:transform .2s,border-color .2s}
+#orb-avatar .l{font-size:20px;font-weight:700;line-height:1;font-family:"Plus Jakarta Sans",sans-serif}
+#orb-avatar .dot{position:absolute;top:1px;right:1px;width:9px;height:9px;border-radius:50%;background:#f6f6f6;border:2px solid #171717;animation:pulse 1.2s infinite}
+#orb.speaking #orb-avatar{border-color:var(--accent);transform:scale(1.06)}
+#orb-status{font-size:10px;font-family:"JetBrains Mono",monospace;color:var(--muted);background:var(--panel2);border-radius:999px;padding:1px 6px;line-height:1.4;white-space:nowrap}
+.orb-sep{width:24px;height:1px;background:var(--border);margin:3px 0;flex:none}
+.orb-btn{width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:var(--text)}
+.orb-btn:hover{background:var(--hover)}
+.orb-btn svg{width:21px;height:21px}
+.orb-btn.end{color:var(--danger)}
+.orb-btn.end svg{transform:rotate(135deg)}
+.orb-btn.muted{background:var(--accent);color:var(--on-accent)}
 /* ---------- bottom nav / modal / toast ---------- */
 #bottom-nav{display:flex;flex:none;justify-content:center;gap:4px;border-top:1px solid var(--border);background:var(--sidebar);padding:6px 8px calc(6px + env(safe-area-inset-bottom))}
 #bottom-nav button{flex:0 1 140px;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--muted);padding:6px 0;border-radius:10px;position:relative}
@@ -362,7 +378,14 @@ html[data-theme="light"] #orb{background:#171717;color:#f6f6f6;border-color:#171
   <div id="call-controls"></div>
   <div id="call-resize" role="button" aria-label="Ubah ukuran"></div>
 </div>
-<div id="orb" role="button" aria-label="Kembali ke panggilan"><span class="dot"></span><span class="l">L</span><span class="t" id="orb-timer">00:00</span></div>
+<div id="orb" role="group" aria-label="Panggilan Luma melayang">
+  <button id="orb-avatar" aria-label="Perbesar panggilan"><span class="dot"></span><span class="l">L</span></button>
+  <span id="orb-status">00:00</span>
+  <span class="orb-sep"></span>
+  <button class="orb-btn end" id="orb-end" aria-label="Akhiri panggilan"></button>
+  <button class="orb-btn" id="orb-mute" aria-label="Bisukan mikrofon" aria-pressed="false"></button>
+  <button class="orb-btn" id="orb-expand" aria-label="Perbesar panggilan"></button>
+</div>
 <div id="modal-back"><div id="modal"></div></div>
 <div id="toast"></div>
 <div id="login-gate" role="dialog" aria-label="Masuk ke Luma">
@@ -382,6 +405,7 @@ function ic(p){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor
 var ICON={
  phone:ic('<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.37 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.33 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/>'),
  mic:ic('<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>'),
+ micOff:ic('<line x1="2" y1="2" x2="22" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" y1="19" x2="12" y2="22"/>'),
  plus:ic('<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>'),
  send:ic('<line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>'),
  stop:ic('<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>'),
@@ -999,20 +1023,48 @@ function subtasksHtml(msg){
   });
   return h+"</div>";
 }
+/* Deterministic extractive call summary (no API call): first user
+   intent + actions mentioned + last Luma outcome, Bahasa Indonesia. */
+function callSummaryText(turns){
+  var clean=function(s,n){s=String(s||"").replace(/\\s+/g," ").trim();
+    return s.length>n?s.slice(0,n-1).trim()+"…":s;};
+  /* Append a period only when the text does not already end with
+     sentence punctuation (avoids "berhenti di situ.." / "…."). */
+  var sentence=function(s){return /[.!?…]$/.test(s)?s:s+".";};
+  var user=turns.filter(function(t){return t.speaker==="Anda"&&t.text;});
+  var luma=turns.filter(function(t){return t.speaker!=="Anda"&&t.text;});
+  if(!turns.length)return"Panggilan berakhir tanpa percakapan tercatat.";
+  if(!user.length)return sentence("Luma menyapa"+
+    (luma.length?": "+clean(luma[0].text,110):""));
+  var all=turns.map(function(t){return t.text;}).join(" ").toLowerCase();
+  var acts=[];
+  if(/buat(kan)? thread|thread baru/.test(all))acts.push("membuat thread");
+  if(/pin|sematkan/.test(all))acts.push("menyematkan thread");
+  if(/hapus/.test(all))acts.push("menghapus");
+  if(/ganti nama|rename/.test(all))acts.push("mengganti nama");
+  if(/tugas|agent|agen|riset/.test(all))acts.push("menjalankan tugas agen");
+  if(/kategori|grup|pindahkan/.test(all))acts.push("mengategorikan thread");
+  if(/buka thread|buka space|buka tugas|buka studio/.test(all))acts.push("membuka halaman");
+  var out=sentence("Anda meminta: "+clean(user[0].text,100));
+  if(acts.length)out+=" Aksi: "+acts.join(", ")+".";
+  if(luma.length)out+=" "+sentence("Luma: "+clean(luma[luma.length-1].text,120));
+  return out;
+}
 function transcriptCardHtml(msg){
   var tr=msg.transcript;
   var open=!!expandedSubtasks[msg.id];
-  var h="<div class='transcript-card'><button class='tc-head' data-transcript='"+msg.id+"'>"+
-    ICON.phone+"<span style='font-weight:600'>Transkrip Panggilan</span>"+
-    "<span class='mono' style='color:var(--muted);font-size:13px'>"+fmtClock(tr.durationSec)+"</span>"+
-    "<span class='badge'>"+(tr.source==="live"?"Transkripsi langsung":"Simulasi")+"</span>"+
-    "<span style='flex:1'></span>"+(open?ICON.chevD:ICON.chevR)+"</button>";
-  if(!open&&tr.turns.length){
-    var first=tr.turns[0];
-    h+="<div style='font-size:13.5px;color:var(--muted);margin-top:7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'>"+
-      esc(first.speaker)+": "+esc(first.text)+"</div>";
+  var summary=tr.summary||callSummaryText(tr.turns||[]);
+  var h="<div class='transcript-card'><button class='tc-head' data-transcript='"+msg.id+
+    "' aria-expanded='"+(open?"true":"false")+"'>"+
+    ICON.phone+"<span style='font-weight:600'>Panggilan berakhir</span>"+
+    "<span class='mono' style='color:var(--muted);font-size:13px'>· "+fmtClock(tr.durationSec)+"</span>"+
+    "<span class='badge'>"+(tr.source==="live"?"Langsung":"Simulasi")+"</span>"+
+    "<span class='tc-spacer'></span>"+(open?ICON.chevD:ICON.chevR)+"</button>";
+  if(!open){
+    h+="<div class='tc-summary'>"+esc(summary)+"</div>";
   }
   if(open){
+    h+="<div class='tc-summary' style='-webkit-line-clamp:unset'>"+esc(summary)+"</div>";
     tr.turns.forEach(function(turn){
       h+="<div class='tc-turn'><span class='who'>"+esc(turn.speaker)+"</span>"+
         "<span class='at'>"+fmtClock(turn.atSec)+"</span><div>"+esc(turn.text)+"</div></div>";
@@ -1070,6 +1122,7 @@ function renderChat(view){
     h+="<div class='empty-hero'><div class='logo'>L</div><h1>Halo, saya Luma</h1>"+
       "<p>Asisten suara &amp; chat Anda. Ketik pesan, atau ketuk Panggil untuk bicara.</p></div>"+
       "<div class='starter-grid'>"+STARTERS.map(function(s,i){
+        if(s.act==="call"&&call.active)return ""; /* no duplicate call entry while call active */
         return "<button class='starter' data-starter='"+i+"'><div class='cat'>"+s.cat+"</div><div class='txt'>"+esc(s.txt)+"</div></button>";
       }).join("")+"</div>";
   }else{
@@ -2106,10 +2159,11 @@ function renderStudio(){
 /* ================= call system =================
    Protected differentiator: call state lives outside view rendering,
    so switching pages/threads/spaces never ends the call. Views:
-   float (floating window, default) / overlay (fullscreen) /
-   split (docked bar) / orb (60px floating, z-90). Confirm modal z-100 stays above. */
+   orb (compact Muse-style floating icon, default on start, z-90) /
+   float (floating window) / overlay (fullscreen) / split (docked bar).
+   Confirm modal z-100 stays above. */
 var call={
-  active:false,view:"float",startedAt:0,timerInt:null,waveInt:null,
+  active:false,view:"orb",startedAt:0,timerInt:null,waveInt:null,
   source:"simulasi",statusLabel:"Siaga / Simulasi",note:"",
   turns:[], /* {speaker,text,atSec,final} */
   ws:null,stream:null,micCtx:null,processor:null,muted:false,
@@ -2133,12 +2187,13 @@ function renderCallChrome(){
   overlay.classList.toggle("full",call.view==="overlay");
   if(call.active&&call.view==="float")applyCallWindow();
   orb.classList.toggle("open",call.active&&call.view==="orb");
+  if(call.active&&call.view==="orb")clampOrb();
   split.classList.toggle("open",call.active&&call.view==="split");
   $("#panggil-btn").classList.toggle("live",call.active);
   if(!call.active)return;
   var t=fmtClock(callElapsed());
   $("#call-timer").textContent=t;
-  $("#orb-timer").textContent=t;
+  renderOrb();
   $("#call-status").innerHTML="<span class='badge' style='font-size:12.5px;padding:3px 12px'>"+esc(call.statusLabel)+"</span>"+
     (call.note?"<div style='font-size:12.5px;color:var(--muted);margin-top:6px'>"+esc(call.note)+"</div>":"");
   /* split bar */
@@ -2157,6 +2212,37 @@ function renderCallChrome(){
   renderCallTurns();
   renderCallControls();
 }
+/* Short labels so status + timer fit the pill without truncation
+   ("Mendengarkan… · 00:03" clipped at 148px; pill now 164px). */
+function orbStatusText(){
+  if(call.muted)return "Mikrofon bisu";
+  if(isSpeaking())return "Luma bicara";
+  if(call.statusLabel==="Menghubungkan…")return "Menghubungkan";
+  if(call.statusLabel==="Koneksi terputus")return "Terputus";
+  if(call.statusLabel==="Siaga / Simulasi")return "Simulasi";
+  return "Mendengarkan";
+}
+function renderOrb(){
+  var orb=$("#orb");
+  orb.classList.toggle("speaking",isSpeaking());
+  /* Tiny badge shows the timer; full status lives in aria/title. */
+  $("#orb-status").textContent=fmtClock(callElapsed());
+  var label="Panggilan Luma melayang · "+orbStatusText()+" · "+fmtClock(callElapsed());
+  orb.setAttribute("aria-label",label);orb.title=label;
+  $("#orb-end").innerHTML=ICON.phone;
+  var mute=$("#orb-mute");
+  mute.innerHTML=call.muted?ICON.micOff:ICON.mic;
+  mute.classList.toggle("muted",call.muted);
+  mute.setAttribute("aria-pressed",call.muted?"true":"false");
+  mute.setAttribute("aria-label",call.muted?"Nyalakan mikrofon":"Bisukan mikrofon");
+  $("#orb-expand").innerHTML=ICON.maximize;
+}
+function toggleMute(){
+  call.muted=!call.muted;
+  if(call.stream)call.stream.getAudioTracks().forEach(function(tr){tr.enabled=!call.muted;});
+  renderCallControls();renderOrb();
+  toast(call.muted?"Mikrofon dibisukan":"Mikrofon dinyalakan");
+}
 function renderCallTurns(){
   var box=$("#call-turns");
   box.innerHTML=call.turns.map(function(turn){
@@ -2174,12 +2260,7 @@ function renderCallControls(){
     "<button class='call-btn' id='call-expand'>"+(call.view==="overlay"?ICON.minimize+"Kecilkan":ICON.maximize+"Perbesar")+"</button>"+
     "<button class='call-btn' id='call-min'>"+ICON.minimize+"Perkecil</button>"+
     "<button class='call-btn end' id='call-end'>"+ICON.phone+"Akhiri panggilan</button>";
-  $("#call-mute").onclick=function(){
-    call.muted=!call.muted;
-    if(call.stream)call.stream.getAudioTracks().forEach(function(tr){tr.enabled=!call.muted;});
-    renderCallControls();
-    toast(call.muted?"Mikrofon dibisukan":"Mikrofon dinyalakan");
-  };
+  $("#call-mute").onclick=toggleMute;
   $("#call-split").onclick=function(){setCallView("split");};
   $("#call-expand").onclick=function(){setCallView(call.view==="overlay"?"float":"overlay");};
   $("#call-min").onclick=function(){setCallView("orb");};
@@ -2292,6 +2373,7 @@ function updateSpeaking(){
   var speaking=isSpeaking();
   $("#call-orb").classList.toggle("speaking",speaking);
   $("#speaking-ind").textContent=speaking?"Luma berbicara":"";
+  if(call.active)renderOrb();
   var ss=$("#split-speaking");
   if(ss)ss.textContent=speaking?"· Luma berbicara":"";
 }
@@ -2439,17 +2521,17 @@ function startCall(){
     call.micCtx=new (window.AudioContext||window.webkitAudioContext)();
     call.micCtx.resume();
   }catch(e){call.playCtx=null;call.micCtx=null;}
-  call.active=true;call.view="float";call.startedAt=Date.now();
+  call.active=true;call.view="orb";call.startedAt=Date.now();
+  call.callId=uid("call");
   call.turns=[];call.muted=false;call.source="simulasi";call.micLevel=0;
   call.mirrorProv={};call.mirrorSeenFinals={};
   var thread=activeThread()||newThread();
   call.threadId=thread.id;
   setCallStatus("Menghubungkan…","Menghubungkan ke relay suara");
-  renderCallChrome();
+  renderCallChrome();renderView(); /* drop duplicate call starter while active */
   call.timerInt=setInterval(function(){
-    var t=fmtClock(callElapsed());
-    $("#call-timer").textContent=t;
-    $("#orb-timer").textContent=t;
+    $("#call-timer").textContent=fmtClock(callElapsed());
+    renderOrb();
     updateSpeaking();
   },500);
   startWaveform();
@@ -2500,9 +2582,12 @@ function endCall(){
      card stays as the summary record) */
   clearMirrorProvisional();
   var thread=threadById(call.threadId)||activeThread();
-  if(thread&&finalTurns.length){
+  var already=thread&&call.callId&&thread.messages.some(function(m){
+    return m.transcript&&m.transcript.callId===call.callId;});
+  if(thread&&finalTurns.length&&!already){
     thread.messages.push({id:uid("m"),role:"luma",text:"",ts:Date.now(),
-      transcript:{durationSec:duration,source:source,turns:finalTurns}});
+      transcript:{callId:call.callId,durationSec:duration,source:source,
+        summary:callSummaryText(finalTurns),turns:finalTurns}});
     thread.updatedAt=Date.now();
     if(thread!==temporaryThread)save();
     /* Stay where the user navigated during the call (e.g. a thread
@@ -2516,7 +2601,7 @@ function endCall(){
     }else{
       render();
     }
-    toast("Transkrip panggilan tersimpan di thread ini");
+    toast("Ringkasan panggilan tersimpan di thread ini");
   }else{
     render();
     toast("Panggilan berakhir");
@@ -2620,13 +2705,85 @@ function wireCallWindow(){
     if(call.active&&call.view==="float")applyCallWindow();
   });
 }
-/* ----- draggable orb ----- */
-function wireOrb(){
+/* ----- Muse-style floating call icon: drag, persist, rail controls ----- */
+var ORB_KEY="luma_call_orb_v1";
+/* Pure clamp: keep the orb inside bounds {left,top,right,bottom},
+   where bottom is the safe-zone ceiling (above composer/bottom nav
+   and above the on-screen keyboard), not just the viewport edge.
+   4px side/top margin, 8px above the safe-zone ceiling. When the
+   safe zone is shorter than the orb, top wins (least-bad overlap). */
+function orbClampPos(x,y,w,h,b){
+  var maxX=Math.max(b.left+4,b.right-w-4);
+  var maxY=Math.max(b.top+4,b.bottom-h-8);
+  return{x:Math.max(b.left+4,Math.min(maxX,x)),
+    y:Math.max(b.top+4,Math.min(maxY,y))};
+}
+function orbSafeBounds(){
+  /* Visual viewport shrinks for the mobile keyboard even when the
+     layout viewport does not; fall back to innerWidth/Height. */
+  var vv=window.visualViewport;
+  var left=vv?vv.offsetLeft:0,top=vv?vv.offsetTop:0;
+  var right=left+(vv?vv.width:window.innerWidth);
+  var bottom=top+(vv?vv.height:window.innerHeight);
+  /* Composer + bottom nav are no-cover zones: the orb bottom must
+     stay above whichever visible one starts highest. Hidden
+     elements (other views) report a zero rect and are skipped. */
+  ["#composer-wrap","#bottom-nav"].forEach(function(sel){
+    var el=$(sel);if(!el)return;
+    var r=el.getBoundingClientRect();
+    if(r.width>0&&r.height>0&&r.top>top&&r.top<bottom)
+      bottom=Math.min(bottom,r.top);
+  });
+  return{left:left,top:top,right:right,bottom:bottom};
+}
+function clampOrb(){
   var orb=$("#orb");
-  orb.style.right="18px";orb.style.bottom="96px";
-  var drag=null;
+  var w=orb.offsetWidth||56,h=orb.offsetHeight||212;
+  var x=parseFloat(orb.style.left);if(!isFinite(x))x=orb.offsetLeft;
+  var y=parseFloat(orb.style.top);if(!isFinite(y))y=orb.offsetTop;
+  var p=orbClampPos(x,y,w,h,orbSafeBounds());
+  orb.style.left=p.x+"px";orb.style.top=p.y+"px";
+  orb.style.right="auto";orb.style.bottom="auto";
+}
+function placeOrb(){
+  var orb=$("#orb"),pos=null;
+  try{pos=JSON.parse(localStorage.getItem(ORB_KEY)||"null");}catch(e){}
+  if(pos&&isFinite(pos.x)&&isFinite(pos.y)){
+    orb.style.left=pos.x+"px";orb.style.top=pos.y+"px";
+  }else{
+    /* Default bottom-right of the safe zone; clampOrb lifts it
+       above composer/nav (the old innerHeight-270 overlapped). */
+    orb.style.left=Math.max(4,window.innerWidth-74)+"px";
+    orb.style.top=Math.max(4,window.innerHeight-220)+"px";
+  }
+  orb.style.right="auto";orb.style.bottom="auto";
+  /* Persisted positions are re-clamped into the safe zone too, so a
+     position saved on a taller viewport never covers the composer. */
+  clampOrb();
+}
+function saveOrbPos(){
+  var orb=$("#orb");
+  try{localStorage.setItem(ORB_KEY,JSON.stringify({x:orb.offsetLeft,y:orb.offsetTop}));}catch(e){}
+}
+function wireOrb(){
+  var orb=$("#orb"),drag=null,suppressAvatarClick=0;
+  placeOrb();
+  /* Rail buttons act directly — end call without expanding. */
+  $("#orb-end").onclick=function(){endCall();};
+  $("#orb-mute").onclick=function(){toggleMute();};
+  $("#orb-expand").onclick=function(){setCallView("float");};
+  ["#orb-end","#orb-mute","#orb-expand"].forEach(function(sel){
+    $(sel).addEventListener("pointerdown",function(e){e.stopPropagation();});
+  });
+  /* Tap L avatar expands (keyboard click too; drag suppresses it). */
+  $("#orb-avatar").onclick=function(){
+    if(Date.now()-suppressAvatarClick<350)return;
+    setCallView("float");
+  };
+  /* Drag the whole combined cluster by any non-button area/avatar. */
   orb.addEventListener("pointerdown",function(e){
-    drag={x:e.clientX,y:e.clientY,left:orb.offsetLeft,top:orb.offsetTop,moved:false};
+    drag={x:e.clientX,y:e.clientY,left:orb.offsetLeft,top:orb.offsetTop,
+      moved:false,onAvatar:!!e.target.closest("#orb-avatar")};
     orb.setPointerCapture(e.pointerId);
   });
   orb.addEventListener("pointermove",function(e){
@@ -2634,15 +2791,38 @@ function wireOrb(){
     var dx=e.clientX-drag.x,dy=e.clientY-drag.y;
     if(Math.abs(dx)+Math.abs(dy)>6)drag.moved=true;
     if(drag.moved){
-      orb.style.left=Math.max(4,Math.min(window.innerWidth-64,drag.left+dx))+"px";
-      orb.style.top=Math.max(4,Math.min(window.innerHeight-64,drag.top+dy))+"px";
-      orb.style.right="auto";orb.style.bottom="auto";
+      orb.style.left=(drag.left+dx)+"px";
+      orb.style.top=(drag.top+dy)+"px";
+      clampOrb();
     }
   });
   orb.addEventListener("pointerup",function(){
-    if(drag&&!drag.moved)setCallView("float");
+    if(!drag)return;
+    if(drag.moved){saveOrbPos();suppressAvatarClick=Date.now();}
+    else if(drag.onAvatar)setCallView("float"); /* tap avatar expands */
     drag=null;
   });
+  orb.addEventListener("pointercancel",function(){drag=null;});
+  /* Re-clamp into the safe zone whenever the visible area or the
+     no-cover zones change: window resize, mobile keyboard
+     (visualViewport resize/scroll), composer growing with text,
+     bottom nav showing/hiding. The clamped position is NOT saved,
+     so the user's dragged spot returns when space allows; restore
+     re-clamps anyway. */
+  var reclamp=function(){
+    if(call.active&&call.view==="orb")clampOrb();
+  };
+  window.addEventListener("resize",reclamp);
+  if(window.visualViewport){
+    window.visualViewport.addEventListener("resize",reclamp);
+    window.visualViewport.addEventListener("scroll",reclamp);
+  }
+  if(window.ResizeObserver){
+    var ro=new ResizeObserver(reclamp);
+    ["#composer-wrap","#bottom-nav"].forEach(function(sel){
+      var el=$(sel);if(el)ro.observe(el);
+    });
+  }
 }
 /* ================= access gate + Pi agent ================= */
 function checkAuth(){
