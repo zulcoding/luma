@@ -84,7 +84,7 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
    the wider action strip never breaks the row width. */
 .row-actions .icon-btn{color:var(--icon);background:var(--icon-bg)}
 .row-actions .icon-btn:hover{color:var(--text);background:var(--hover)}
-.row-actions .icon-btn svg{width:17px;height:17px;stroke-width:2.2}
+.row-actions .icon-btn svg{width:19px;height:19px;stroke-width:2.4}
 #sidebar.mini .sb-scroll,#sidebar.mini .sb-title{display:none}
 .search-box{display:flex;align-items:center;gap:7px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:7px 10px;margin:2px 2px 4px}
 .search-box svg{width:15px;height:15px;color:var(--muted);flex:none}
@@ -1369,7 +1369,7 @@ function replyWithPlan(thread,prompt){
       var text=brainText||(plan.reply+"\\n\\n(Brain belum terhubung — jawaban simulasi.)");
       /* Brain actions: luma-action block (full Step 3 set via the
          shared executor; destructive shows the confirm card). */
-      var am=text.match(/\x60\x60\x60luma-action\s*(\{[\s\S]*?\})\s*\x60\x60\x60/);
+      var am=text.match(/(?:\x60\x60\x60|~~~|~~)luma-action\s*(\{[\s\S]*?\})\s*(?:\x60\x60\x60|~~~|~~)/)||text.match(/luma-action\s*(\{[\s\S]*?\})\s*$/);
       if(am){
         text=text.replace(am[0],"").trim();
         var act=null;
