@@ -129,6 +129,13 @@ function lumaActResolve(list,id,name,nameKey){
   if(ci.length===1)return{item:ci[0]};
   if(ci.length>1)return{error:"ambiguous",
     candidates:ci.map(function(x){return x[nameKey];})};
+  /* Unique partial (substring) match: agents often refer to a thread
+     by a shortened name ("Belanja" for "Belanja mingguan"). */
+  var partial=list.filter(function(x){
+    return String(x[nameKey]||"").toLowerCase().indexOf(lower)>=0;});
+  if(partial.length===1)return{item:partial[0]};
+  if(partial.length>1)return{error:"ambiguous",
+    candidates:partial.map(function(x){return x[nameKey];})};
   return{error:"not_found"};
 }
 function lumaActFail(requestId,reason,summary){
@@ -143,8 +150,9 @@ function lumaActResolveFail(requestId,res,label,name){
     label+(name?" '"+name+"'":"")+" tidak ditemukan.");
 }
 function lumaActThread(state,p,fallbackActive){
-  if(p.threadId||p.threadName)
-    return lumaActResolve(state.threads,p.threadId,p.threadName,"title");
+  var name=p.threadName||p.thread||null;
+  if(p.threadId||name)
+    return lumaActResolve(state.threads,p.threadId,name,"title");
   if(fallbackActive&&state.prefs&&state.prefs.activeThreadId)
     return lumaActResolve(state.threads,state.prefs.activeThreadId,null,"title");
   return{error:"not_found"};
@@ -388,7 +396,7 @@ function lumaActExecute(state,act,env){
   }
   else if(a==="rename_thread"||a==="pin_thread"||a==="unpin_thread"||
           a==="reply_thread"||a==="delete_thread"||a==="move_thread"){
-    var rt3=lumaActThread(state,p,a!=="reply_thread");
+    var rt3=lumaActThread(state,p,true);
     if(!rt3.item)result=lumaActResolveFail(requestId,rt3,"Thread",p.threadName);
     else{
       var th=rt3.item;
@@ -407,7 +415,7 @@ function lumaActExecute(state,act,env){
             :"Sematan thread '"+th.title+"' dilepas.",th.id);
         }
       }else if(a==="reply_thread"){
-        var text=lumaActStr(p.text,4000);
+        var text=lumaActStr(p.text||p.message||p.body||p.content,4000);
         if(!text)fail("invalid","Isi balasan kosong.");
         else if(!conflict(th,["messages"],"Thread '"+th.title+"'")){
           th.messages.push({id:uid("m"),role:"luma",ts:now,text:text});
@@ -433,14 +441,30 @@ function lumaActExecute(state,act,env){
             lumaActStr(p.groupName).toLowerCase()==="tanpa grup";
           if(p.spaceId||p.spaceName){
             var rsp=lumaActResolve(state.spaces,p.spaceId,p.spaceName);
-            if(!rsp.item){result=lumaActResolveFail(requestId,rsp,"Space",p.spaceName);moveBad=true;}
+            if(!rsp.item&&p.spaceName&&rsp.error==="not_found"){
+              /* Categorize into a new space in one action. */
+              targetSpace={id:uid("sp"),name:lumaActStr(p.spaceName,60),
+                rev:0,_fieldRev:{}};
+              state.spaces.push(targetSpace);
+            }
+            else if(!rsp.item){result=lumaActResolveFail(requestId,rsp,"Space",p.spaceName);moveBad=true;}
             else targetSpace=rsp.item;
           }
           if(!moveBad&&(p.groupId||(p.groupName&&!wantNoGroup))){
             var pool2=targetSpace?state.groups.filter(function(g){
               return g.spaceId===targetSpace.id;}):state.groups;
             var rgr=lumaActResolve(pool2,p.groupId,p.groupName);
-            if(!rgr.item){result=lumaActResolveFail(requestId,rgr,"Grup",p.groupName);moveBad=true;}
+            if(!rgr.item&&p.groupName&&rgr.error==="not_found"){
+              /* Categorize into a new group in one action (brain emits
+                 a single action; Pi need not create_group first). */
+              var hostSpace=targetSpace||state.spaces.filter(function(s){
+                return s.id===th.spaceId;})[0]||state.spaces[0];
+              targetGroup={id:uid("gr"),spaceId:hostSpace.id,
+                name:lumaActStr(p.groupName,60),rev:0,_fieldRev:{}};
+              state.groups.push(targetGroup);
+              if(!targetSpace)targetSpace=hostSpace;
+            }
+            else if(!rgr.item){result=lumaActResolveFail(requestId,rgr,"Grup",p.groupName);moveBad=true;}
             else{
               targetGroup=rgr.item;
               if(!targetSpace)

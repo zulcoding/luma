@@ -462,3 +462,82 @@ describe("idempotency, conflict, undo", () => {
     expect(s.threads[0].pinned).toBe(true);
   });
 });
+
+describe("agent reply/search/pin/categorize (Rizky regression)", () => {
+  test("reply_thread without threadName replies to active thread (brain prompt: tanpa threadName = thread saat ini)", () => {
+    const s = freshState();
+    const out = run(s, "reply_thread", { text: "Siap, ini balasannya." });
+    expect(out.result.ok).toBe(true);
+    const th = s.threads[0];
+    expect(th.messages[th.messages.length - 1].text).toBe("Siap, ini balasannya.");
+    expect(th.messages[th.messages.length - 1].role).toBe("luma");
+    expect(th.updatedAt).toBe(1_700_000_000_000);
+  });
+
+  test("reply_thread by unique partial name + message alias", () => {
+    const s = freshState();
+    const out = run(s, "reply_thread", {
+      threadName: "Belanja",
+      message: "Kopi ditambahkan.",
+    });
+    expect(out.result.ok).toBe(true);
+    const th = s.threads[1];
+    expect(th.messages[th.messages.length - 1].text).toBe("Kopi ditambahkan.");
+  });
+
+  test("search finds thread by message keyword, returns id+title+snippet; reply+pin by found id", () => {
+    const s = freshState();
+    const found = run(s, "search_workspace", { query: "daftar belanja" });
+    expect(found.result.ok).toBe(true);
+    const hit = found.result.data.hits.find((h: any) => h.kind === "thread");
+    expect(hit.id).toBe("th-belanja");
+    expect(hit.title).toBe("Belanja mingguan");
+    expect(hit.snippet).toContain("daftar belanja");
+    const byTitle = run(s, "search_workspace", { query: "jadwal" });
+    expect(
+      byTitle.result.data.hits.some((h: any) => h.id === "th-jadwal"),
+    ).toBe(true);
+    const rep = run(
+      s,
+      "reply_thread",
+      { threadId: hit.id, text: "Sudah saya cek." },
+      { actor: "pi" },
+    );
+    expect(rep.result.ok).toBe(true);
+    const pin = run(s, "pin_thread", { threadId: hit.id }, { actor: "pi" });
+    expect(pin.result.ok).toBe(true);
+    expect(s.threads[1].pinned).toBe(true);
+    const pinByName = run(s, "unpin_thread", { threadName: "Belanja" });
+    expect(pinByName.result.ok).toBe(true);
+    expect(s.threads[1].pinned).toBe(false);
+  });
+
+  test("categorize: move_thread to missing group auto-creates it (single brain action)", () => {
+    const s = freshState();
+    const out = run(s, "move_thread", {
+      threadName: "Belanja mingguan",
+      groupName: "Kebutuhan Rumah",
+    });
+    expect(out.result.ok).toBe(true);
+    const g = s.groups.find((x: any) => x.name === "Kebutuhan Rumah");
+    expect(g).toBeTruthy();
+    expect(s.threads[1].groupId).toBe(g.id);
+    expect(g.spaceId).toBe(s.threads[1].spaceId);
+  });
+
+  test("categorize Pi flow: search -> create_group -> move by id", () => {
+    const s = freshState();
+    const hit = run(s, "search_workspace", { query: "jadwal" }).result.data
+      .hits[0];
+    const cg = run(s, "create_group", { name: "Produktivitas" }, { actor: "pi" });
+    expect(cg.result.ok).toBe(true);
+    const mv = run(
+      s,
+      "move_thread",
+      { threadId: hit.id, groupName: "Produktivitas" },
+      { actor: "pi" },
+    );
+    expect(mv.result.ok).toBe(true);
+    expect(s.threads[0].groupId).toBe(cg.result.entityId);
+  });
+});

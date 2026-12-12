@@ -222,22 +222,32 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 .btn:hover{background:var(--hover)}
 .btn.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:600}
 /* ---------- call ---------- */
-#call-overlay{position:fixed;inset:0;background:var(--bg);z-index:80;display:none;flex-direction:column;align-items:center;padding:26px 18px calc(22px + env(safe-area-inset-bottom))}
+#call-overlay{position:fixed;z-index:80;display:none;flex-direction:column;align-items:center;background:var(--panel);border:1px solid var(--border);border-radius:20px;box-shadow:var(--shadow);padding:0 16px calc(14px + env(safe-area-inset-bottom));overflow:hidden}
 #call-overlay.open{display:flex}
-#call-orb{width:132px;height:132px;border-radius:50%;background:var(--panel2);border:2px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:52px;font-weight:700;font-family:"Plus Jakarta Sans",sans-serif;margin-top:26px;transition:transform .2s,border-color .2s}
+#call-overlay.full{inset:0!important;width:auto!important;height:auto!important;border-radius:0;border:none;background:var(--bg);padding:8px 18px calc(22px + env(safe-area-inset-bottom))}
+#call-head{flex:none;width:calc(100% + 32px);margin:0 -16px;padding:11px 16px 9px;display:flex;align-items:center;gap:9px;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;border-bottom:1px solid var(--border);font-weight:600;font-size:14px}
+#call-head:active{cursor:grabbing}
+#call-head .grip{width:34px;height:5px;border-radius:99px;background:var(--border);flex:none}
+#call-head .hint{margin-left:auto;font-size:11.5px;color:var(--muted);font-weight:400}
+#call-overlay.full #call-head{cursor:default}
+#call-resize{position:absolute;right:1px;bottom:1px;width:28px;height:28px;cursor:nwse-resize;touch-action:none;z-index:2;background:linear-gradient(135deg,transparent 55%,var(--muted) 55%,var(--muted) 62%,transparent 62%,transparent 72%,var(--muted) 72%,var(--muted) 79%,transparent 79%);border-bottom-right-radius:18px;opacity:.75}
+#call-overlay.full #call-resize{display:none}
+#call-orb{width:84px;height:84px;flex:none;border-radius:50%;background:var(--panel2);border:2px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:36px;font-weight:700;font-family:"Plus Jakarta Sans",sans-serif;margin-top:14px;transition:transform .2s,border-color .2s}
 #call-orb.speaking{border-color:var(--accent);transform:scale(1.05)}
+#call-overlay.full #call-orb{width:132px;height:132px;font-size:52px;margin-top:26px}
 #call-timer{font-family:"JetBrains Mono",monospace;font-size:19px;margin-top:16px}
 #call-status{margin-top:9px}
 #speaking-ind{font-size:13px;color:var(--muted);height:19px;margin-top:5px}
 #wave{margin-top:12px}
-#call-turns{flex:1;overflow-y:auto;width:100%;max-width:560px;margin-top:14px;min-height:0}
+#call-turns{flex:1;overflow-y:auto;width:100%;margin-top:12px;min-height:0}
+#call-overlay.full #call-turns{max-width:560px}
 .call-turn{font-size:14.5px;line-height:1.55;padding:7px 12px;border-radius:13px;background:var(--panel);margin-bottom:7px}
 .call-turn.anda{background:var(--bubble);margin-left:44px}
 .call-turn.luma{margin-right:44px}
 .call-turn .who{font-size:11px;color:var(--muted);display:block}
 .call-turn.interim{opacity:.6;font-style:italic}
-#call-controls{display:flex;gap:11px;align-items:center;margin-top:14px;flex-wrap:wrap;justify-content:center}
-.call-btn{border:1px solid var(--border);background:var(--panel);border-radius:999px;padding:11px 19px;font-size:14.5px;display:flex;gap:8px;align-items:center}
+#call-controls{display:flex;gap:8px;flex:none;align-items:center;margin-top:14px;flex-wrap:wrap;justify-content:center}
+.call-btn{border:1px solid var(--border);background:var(--panel);border-radius:999px;padding:9px 14px;font-size:13.5px;display:flex;gap:8px;align-items:center}
 .call-btn svg{width:17px;height:17px}
 .call-btn.end{background:var(--danger);border-color:var(--danger);color:#fff;font-weight:600}
 #split-bar{display:none;flex:none;margin:10px 14px 0;border:1px solid var(--border);background:var(--panel);border-radius:16px;padding:10px 14px;align-items:center;gap:11px}
@@ -326,7 +336,8 @@ html[data-theme="light"] #orb{background:#171717;color:#f6f6f6;border-color:#171
   </div>
 </div>
 <aside id="studio" aria-label="Studio"></aside>
-<div id="call-overlay">
+<div id="call-overlay" role="dialog" aria-label="Jendela panggilan Luma">
+  <div id="call-head" aria-label="Pindahkan jendela panggilan"><span class="grip"></span><span>Panggilan Luma</span><span class="hint">seret untuk memindahkan</span></div>
   <div id="call-orb">L</div>
   <div id="call-timer">00:00</div>
   <div id="call-status"></div>
@@ -334,6 +345,7 @@ html[data-theme="light"] #orb{background:#171717;color:#f6f6f6;border-color:#171
   <canvas id="wave" width="280" height="44"></canvas>
   <div id="call-turns"></div>
   <div id="call-controls"></div>
+  <div id="call-resize" role="button" aria-label="Ubah ukuran"></div>
 </div>
 <div id="orb" role="button" aria-label="Kembali ke panggilan"><span class="dot"></span><span class="l">L</span><span class="t" id="orb-timer">00:00</span></div>
 <div id="modal-back"><div id="modal"></div></div>
@@ -1891,9 +1903,10 @@ function renderStudio(){
 /* ================= call system =================
    Protected differentiator: call state lives outside view rendering,
    so switching pages/threads/spaces never ends the call. Views:
-   overlay (full) / split (docked bar) / orb (60px floating, z-90). */
+   float (floating window, default) / overlay (fullscreen) /
+   split (docked bar) / orb (60px floating, z-90). Confirm modal z-100 stays above. */
 var call={
-  active:false,view:"overlay",startedAt:0,timerInt:null,waveInt:null,
+  active:false,view:"float",startedAt:0,timerInt:null,waveInt:null,
   source:"simulasi",statusLabel:"Siaga / Simulasi",note:"",
   turns:[], /* {speaker,text,atSec,final} */
   ws:null,stream:null,micCtx:null,processor:null,muted:false,
@@ -1911,7 +1924,9 @@ function setCallStatus(label,note){
 }
 function renderCallChrome(){
   var overlay=$("#call-overlay"),orb=$("#orb"),split=$("#split-bar");
-  overlay.classList.toggle("open",call.active&&call.view==="overlay");
+  overlay.classList.toggle("open",call.active&&(call.view==="float"||call.view==="overlay"));
+  overlay.classList.toggle("full",call.view==="overlay");
+  if(call.active&&call.view==="float")applyCallWindow();
   orb.classList.toggle("open",call.active&&call.view==="orb");
   split.classList.toggle("open",call.active&&call.view==="split");
   $("#panggil-btn").classList.toggle("live",call.active);
@@ -1931,7 +1946,7 @@ function renderCallChrome(){
     "<button class='btn' id='split-max'>"+ICON.maximize+" Perbesar</button>"+
     "<button class='btn' id='split-min'>"+ICON.minimize+" Perkecil</button>"+
     "<button class='btn' id='split-end' style='background:var(--danger);border-color:var(--danger);color:#fff;font-weight:600'>"+ICON.phone+" Akhiri</button>";
-  $("#split-max").onclick=function(){setCallView("overlay");};
+  $("#split-max").onclick=function(){setCallView("float");};
   $("#split-min").onclick=function(){setCallView("orb");};
   $("#split-end").onclick=endCall;
   renderCallTurns();
@@ -1951,6 +1966,7 @@ function renderCallControls(){
   c.innerHTML=
     "<button class='call-btn' id='call-mute'>"+ICON.mic+(call.muted?"Nyalakan mikrofon":"Bisukan")+"</button>"+
     "<button class='call-btn' id='call-split'>"+ICON.split+"Pisah</button>"+
+    "<button class='call-btn' id='call-expand'>"+(call.view==="overlay"?ICON.minimize+"Kecilkan":ICON.maximize+"Perbesar")+"</button>"+
     "<button class='call-btn' id='call-min'>"+ICON.minimize+"Perkecil</button>"+
     "<button class='call-btn end' id='call-end'>"+ICON.phone+"Akhiri panggilan</button>";
   $("#call-mute").onclick=function(){
@@ -1960,6 +1976,7 @@ function renderCallControls(){
     toast(call.muted?"Mikrofon dibisukan":"Mikrofon dinyalakan");
   };
   $("#call-split").onclick=function(){setCallView("split");};
+  $("#call-expand").onclick=function(){setCallView(call.view==="overlay"?"float":"overlay");};
   $("#call-min").onclick=function(){setCallView("orb");};
   $("#call-end").onclick=endCall;
 }
@@ -2146,7 +2163,7 @@ function connectRelay(){
   };
 }
 function startCall(){
-  if(call.active){setCallView("overlay");return;}
+  if(call.active){setCallView("float");return;}
   /* Create + resume AudioContexts inside the tap gesture so mobile
      browsers don't leave them suspended (silent mic / no playback). */
   try{
@@ -2155,7 +2172,7 @@ function startCall(){
     call.micCtx=new (window.AudioContext||window.webkitAudioContext)();
     call.micCtx.resume();
   }catch(e){call.playCtx=null;call.micCtx=null;}
-  call.active=true;call.view="overlay";call.startedAt=Date.now();
+  call.active=true;call.view="float";call.startedAt=Date.now();
   call.turns=[];call.muted=false;call.source="simulasi";call.micLevel=0;
   var thread=activeThread()||newThread();
   call.threadId=thread.id;
@@ -2250,6 +2267,82 @@ function startWaveform(){
     }
   },110);
 }
+/* ----- floating call window: drag, resize, persist ----- */
+var CALL_WIN_KEY="luma_call_window_v1";
+function callWinDefault(){
+  var w=Math.min(380,window.innerWidth-24);
+  var h=Math.min(520,Math.floor(window.innerHeight*0.7));
+  return{x:Math.max(8,window.innerWidth-w-18),
+    y:Math.max(8,window.innerHeight-h-96),w:w,h:h};
+}
+function clampCallWin(g){
+  g.w=Math.max(280,Math.min(window.innerWidth-16,g.w));
+  g.h=Math.max(360,Math.min(window.innerHeight-16,g.h));
+  g.x=Math.max(4,Math.min(window.innerWidth-g.w-4,g.x));
+  g.y=Math.max(4,Math.min(window.innerHeight-g.h-4,g.y));
+  return g;
+}
+function loadCallWin(){
+  try{
+    var g=JSON.parse(localStorage.getItem(CALL_WIN_KEY)||"null");
+    if(g&&isFinite(g.x)&&isFinite(g.y)&&isFinite(g.w)&&isFinite(g.h))
+      return clampCallWin(g);
+  }catch(e){}
+  return callWinDefault();
+}
+var callWin=null;
+function applyCallWindow(){
+  if(!callWin)callWin=loadCallWin();
+  clampCallWin(callWin);
+  var o=$("#call-overlay");
+  o.style.left=callWin.x+"px";o.style.top=callWin.y+"px";
+  o.style.width=callWin.w+"px";o.style.height=callWin.h+"px";
+  o.style.right="auto";o.style.bottom="auto";
+}
+function saveCallWin(){
+  try{localStorage.setItem(CALL_WIN_KEY,JSON.stringify(callWin));}catch(e){}
+}
+function wireCallWindow(){
+  var head=$("#call-head"),grip=$("#call-resize"),drag=null,rsz=null;
+  head.addEventListener("pointerdown",function(e){
+    if(call.view!=="float")return;
+    if(!callWin)callWin=loadCallWin();
+    drag={x:e.clientX,y:e.clientY,gx:callWin.x,gy:callWin.y};
+    head.setPointerCapture(e.pointerId);e.preventDefault();
+  });
+  head.addEventListener("pointermove",function(e){
+    if(!drag)return;
+    callWin.x=drag.gx+(e.clientX-drag.x);
+    callWin.y=drag.gy+(e.clientY-drag.y);
+    applyCallWindow();
+  });
+  head.addEventListener("pointerup",function(){
+    if(drag){drag=null;saveCallWin();}
+  });
+  head.addEventListener("dblclick",function(){
+    if(call.view!=="float")return;
+    callWin=callWinDefault();applyCallWindow();saveCallWin();
+    toast("Jendela panggilan diatur ulang");
+  });
+  grip.addEventListener("pointerdown",function(e){
+    if(call.view!=="float")return;
+    if(!callWin)callWin=loadCallWin();
+    rsz={x:e.clientX,y:e.clientY,w:callWin.w,h:callWin.h};
+    grip.setPointerCapture(e.pointerId);e.preventDefault();e.stopPropagation();
+  });
+  grip.addEventListener("pointermove",function(e){
+    if(!rsz)return;
+    callWin.w=rsz.w+(e.clientX-rsz.x);
+    callWin.h=rsz.h+(e.clientY-rsz.y);
+    applyCallWindow();
+  });
+  grip.addEventListener("pointerup",function(){
+    if(rsz){rsz=null;saveCallWin();}
+  });
+  window.addEventListener("resize",function(){
+    if(call.active&&call.view==="float")applyCallWindow();
+  });
+}
 /* ----- draggable orb ----- */
 function wireOrb(){
   var orb=$("#orb");
@@ -2270,7 +2363,7 @@ function wireOrb(){
     }
   });
   orb.addEventListener("pointerup",function(){
-    if(drag&&!drag.moved)setCallView("overlay");
+    if(drag&&!drag.moved)setCallView("float");
     drag=null;
   });
 }
@@ -2638,6 +2731,7 @@ function init(){
   window.addEventListener("resize",function(){renderSidebar();});
   wireComposer();
   wireOrb();
+  wireCallWindow();
   wireLogin();
   checkAuth();
   render();

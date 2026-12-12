@@ -23,3 +23,11 @@ test("brain action regex keeps backslash escapes in served page", () => {
   expect(APP_PAGE_HTML).toContain("luma-action\\s*");
   expect(APP_PAGE_HTML).toContain("hapus thread\\s+");
 });
+
+test("floating call window present in served page", () => {
+  expect(APP_PAGE_HTML).toContain("luma_call_window_v1");
+  expect(APP_PAGE_HTML).toContain('id="call-head"');
+  expect(APP_PAGE_HTML).toContain('id="call-resize"');
+  expect(APP_PAGE_HTML).toContain("Pindahkan jendela panggilan");
+  expect(APP_PAGE_HTML).toContain('view:"float"');
+});
