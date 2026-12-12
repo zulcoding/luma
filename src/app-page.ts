@@ -1355,7 +1355,9 @@ function replyWithPlan(thread,prompt){
   var history=thread.messages
     .filter(function(m){return (m.role==="user"||m.role==="luma")&&m.text;})
     .slice(-12)
-    .map(function(m){return{role:m.role==="user"?"user":"assistant",content:m.text};});
+    .map(function(m){return{role:m.role==="user"?"user":"assistant",
+      content:m.text.replace(/(?:\x60\x60\x60|~~~|~~)luma-action[\s\S]*?(?:\x60\x60\x60|~~~|~~)/g,"").trim()};})
+    .filter(function(m){return m.content;});
   var brainDone=false,brainText=null;
   var brainPromise=fetch("/api/chat",{method:"POST",
     headers:{"content-type":"application/json"},
@@ -1436,6 +1438,27 @@ function handleCommand(thread,text){
     thread.messages.push({id:uid("m"),role:"luma",ts:Date.now(),
       text:"Nama thread diubah jadi '"+thread.title+"'."});
     save();render();scrollChatBottom();
+    return true;
+  }
+  var del=trimmed.match(/^hapus thread\s+(.+)$/i);
+  if(del){
+    executeWorkspaceAction({action:"delete_thread",actor:"user",
+      params:{threadName:del[1].trim()}}).then(function(result){
+      thread.messages.push({id:uid("m"),role:"luma",ts:Date.now(),
+        text:result.summary||"Permintaan hapus diproses."});
+      thread.updatedAt=Date.now();save();render();scrollChatBottom();
+    });
+    return true;
+  }
+  var pin=trimmed.match(/^(pin|sematkan|unpin|lepas pin) thread\s+(.+)$/i);
+  if(pin){
+    var unpin=/unpin|lepas/i.test(pin[1]);
+    executeWorkspaceAction({action:unpin?"unpin_thread":"pin_thread",
+      actor:"user",params:{threadName:pin[2].trim()}}).then(function(result){
+      thread.messages.push({id:uid("m"),role:"luma",ts:Date.now(),
+        text:result.summary||"Selesai."});
+      thread.updatedAt=Date.now();save();render();scrollChatBottom();
+    });
     return true;
   }
   var m=trimmed.match(/^buat tugas\s*:\s*(.+)$/i);
