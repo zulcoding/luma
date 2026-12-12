@@ -52,6 +52,10 @@ export interface RelayServerOptions {
   accessPassword?: string;
   /** Agent runner override ("pi" | "mock"); default env AGENT_RUNNER. */
   agentRunner?: string;
+  /** Parallel Pi agents; default env AGENT_MAX_CONCURRENT or 4. */
+  agentMaxConcurrent?: number;
+  /** FIFO queue cap beyond concurrency; default env AGENT_MAX_QUEUED or 32. */
+  agentMaxQueued?: number;
 }
 
 export interface RelayStats {
@@ -85,6 +89,8 @@ interface SessionData {
         data?: unknown;
       }) => void;
       timer: ReturnType<typeof setTimeout>;
+      /** Gemini function-call id, for toolCallCancellation. */
+      callId?: string;
       /** Confirm card shown client-side: hold the tool result longer. */
       extend: () => void;
     }
@@ -107,7 +113,12 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     options.accessPassword ?? process.env.LUMA_ACCESS_PASSWORD,
     log,
   );
-  const agents = new AgentManager({ log, runner: options.agentRunner });
+  const agents = new AgentManager({
+    log,
+    runner: options.agentRunner,
+    maxConcurrent: options.agentMaxConcurrent,
+    maxQueued: options.agentMaxQueued,
+  });
   const sessions = new Set<SessionData>();
   let nextId = 1;
   let startedCount = 0;
@@ -223,16 +234,35 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
             "Gerbang akses belum diatur di server, agen belum bisa dijalankan.",
         };
       }
-      const spawned = agents.spawn({ task, brief: brief.slice(0, 4000) });
-      if ("error" in spawned) {
+      const spawned = agents.spawn({
+        task,
+        brief: brief.slice(0, 4000),
+        idempotencyKey: call.id ? `voice:${session.id}:${call.id}` : undefined,
+      });
+      if ("error" in spawned && !("agentId" in spawned)) {
         return {
           status: "penuh",
-          pesan: "Agen sedang penuh, maksimal dua tugas bersamaan. Coba lagi sebentar.",
+          pesan: "Antrean agen sedang penuh. Coba lagi sebentar.",
+        };
+      }
+      if (spawned.status === "gagal" || spawned.status === "dihentikan") {
+        return {
+          status: "gagal",
+          agentId: spawned.agentId,
+          pesan: "Agen gagal dimulai. Coba lagi sebentar.",
         };
       }
       const agentId = spawned.agentId;
-      log(`[relay] session ${session.id} voice spawn_agent agent=${agentId}`);
-      send(ws, { type: "agent.started", agentId, task });
+      log(
+        `[relay] session ${session.id} voice spawn_agent agent=${agentId} status=${spawned.status}`,
+      );
+      send(ws, {
+        type: "agent.started",
+        agentId,
+        task,
+        status: spawned.status,
+        queuePosition: spawned.queuePosition,
+      });
       let notified = false;
       const unsub = agents.subscribe(agentId, (event) => {
         if (event.type !== "done" || notified) return;
@@ -261,11 +291,20 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         unsub();
       });
       if (unsub) session.agentUnsubs.add(unsub);
-      return {
-        status: "dimulai",
-        agentId,
-        pesan: `Tugas "${task}" dimulai dan sedang dikerjakan agen. Hasilnya muncul di thread.`,
-      };
+      return spawned.status === "antre"
+        ? {
+            status: "antre",
+            agentId,
+            pesan:
+              `Tugas "${task}" masuk antrean posisi ${spawned.queuePosition ?? ""} ` +
+              "karena agen lain sedang berjalan paralel. Tugas ini mulai otomatis " +
+              "saat ada slot kosong; hasilnya muncul di thread.",
+          }
+        : {
+            status: "dimulai",
+            agentId,
+            pesan: `Tugas "${task}" dimulai dan sedang dikerjakan agen. Hasilnya muncul di thread.`,
+          };
     }
 
     const VOICE_FORWARD = new Set([
@@ -276,12 +315,20 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       "delete_thread",
       "search_workspace",
       "create_task",
+      "open_thread",
+      "open_space",
+      "open_group",
+      "open_view",
+      "reply_thread",
     ]);
     if (VOICE_FORWARD.has(call.name)) {
       const params: Record<string, unknown> = {};
       const title = argText("title").slice(0, 80);
       const threadName = argText("threadName").slice(0, 80);
       const query = argText("query").slice(0, 120);
+      const spaceName = argText("spaceName").slice(0, 80);
+      const groupName = argText("groupName").slice(0, 80);
+      const view = argText("view").toLowerCase();
       if (call.name === "create_thread" || call.name === "rename_thread") {
         if (!title) return { status: "gagal", pesan: "Judul thread kosong." };
         params.title = title;
@@ -298,6 +345,29 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
             .map((x) => x.slice(0, 120))
             .slice(0, 12);
         }
+      } else if (call.name === "open_thread") {
+        if (!threadName)
+          return { status: "gagal", pesan: "Nama thread kosong." };
+        params.threadName = threadName;
+      } else if (call.name === "open_space") {
+        if (!spaceName) return { status: "gagal", pesan: "Nama space kosong." };
+        params.spaceName = spaceName;
+      } else if (call.name === "open_group") {
+        if (!groupName) return { status: "gagal", pesan: "Nama grup kosong." };
+        params.groupName = groupName;
+      } else if (call.name === "open_view") {
+        if (!["chat", "riwayat", "tugas", "pengaturan", "studio"].includes(view))
+          return {
+            status: "gagal",
+            pesan:
+              "Halaman tidak dikenal. Pilihan: chat, riwayat, tugas, pengaturan, studio.",
+          };
+        params.view = view;
+      } else if (call.name === "reply_thread") {
+        const text = argText("text").slice(0, 4000);
+        if (!text) return { status: "gagal", pesan: "Isi balasan kosong." };
+        params.text = text;
+        if (threadName) params.threadName = threadName;
       } else if (threadName) {
         params.threadName = threadName;
       }
@@ -326,6 +396,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         session.pendingActions.set(requestId, {
           resolve,
           timer,
+          callId: call.id || undefined,
           extend: () => arm(120_000),
         });
         arm(destructive ? 120_000 : 15_000);
@@ -375,6 +446,8 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
           brainModel: process.env.BRAIN_MODEL ?? "glm/glm-5.3-flash",
           gate: gate.configured ? "configured" : "not_configured",
           agentsActive: agents.activeCount,
+          agentsQueued: agents.queuedCount,
+          agentsMaxConcurrent: agents.maxConcurrent,
         });
       }
 
@@ -400,7 +473,13 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
           return Response.json({ error: "belum_login" }, { status: 401 });
         }
         const origin = req.headers.get("origin");
-        if (origin && !isAllowedOrigin(origin, allowedOrigins)) {
+        // POSTs are state-changing: missing Origin is rejected too
+        // (CSRF), matching /api/chat. GET list/events stay readable
+        // for same-origin fetch/EventSource behind the login gate.
+        if (
+          (req.method === "POST" || origin) &&
+          !isAllowedOrigin(origin, allowedOrigins)
+        ) {
           return Response.json(
             { error: "origin_tidak_diizinkan" },
             { status: 403 },
@@ -410,8 +489,22 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       }
 
       async function handleAgent(req: Request, url: URL): Promise<Response> {
+        if (req.method === "GET" && url.pathname === "/api/agent") {
+          // Live agent list for Tab Tugas (running + queued + recent).
+          return Response.json({
+            agents: agents.list(),
+            agentsActive: agents.activeCount,
+            agentsQueued: agents.queuedCount,
+            agentsMaxConcurrent: agents.maxConcurrent,
+          });
+        }
         if (req.method === "POST" && url.pathname === "/api/agent") {
-          let body: { task?: unknown; brief?: unknown; snapshot?: unknown };
+          let body: {
+            task?: unknown;
+            brief?: unknown;
+            snapshot?: unknown;
+            idempotencyKey?: unknown;
+          };
           try {
             body = (await req.json()) as typeof body;
           } catch {
@@ -421,16 +514,37 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
           if (!task) {
             return Response.json({ error: "tugas_kosong" }, { status: 400 });
           }
+          const idempotencyKey =
+            req.headers.get("idempotency-key") ??
+            (typeof body.idempotencyKey === "string"
+              ? body.idempotencyKey
+              : undefined);
           const spawned = agents.spawn({
             task,
             brief: typeof body.brief === "string" ? body.brief : undefined,
             snapshot: body.snapshot,
+            idempotencyKey,
           });
-          if ("error" in spawned) {
+          if ("error" in spawned && !("agentId" in spawned)) {
             return Response.json({ error: spawned.error }, { status: 429 });
           }
+          if (spawned.status === "gagal" && !spawned.duplicate) {
+            return Response.json(
+              {
+                agentId: spawned.agentId,
+                status: spawned.status,
+                error: spawned.error ?? "spawn_gagal",
+              },
+              { status: 502 },
+            );
+          }
           return Response.json(
-            { agentId: spawned.agentId, status: "menunggu" },
+            {
+              agentId: spawned.agentId,
+              status: spawned.status,
+              queuePosition: spawned.queuePosition,
+              duplicate: spawned.duplicate ?? false,
+            },
             { status: 202 },
           );
         }
@@ -453,6 +567,9 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
             return Response.json({ error: "tidak_ditemukan" }, { status: 404 });
           }
           const encoder = new TextEncoder();
+          const lastEventId = Number(
+            req.headers.get("last-event-id") ?? "0",
+          );
           let unsub: (() => void) | null = null;
           let keepalive: ReturnType<typeof setInterval> | undefined;
           const stream = new ReadableStream({
@@ -462,16 +579,29 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
                   controller.enqueue(encoder.encode(chunk));
                 } catch {}
               };
-              unsub = agents.subscribe(agentId, (event) => {
-                send(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
-                if (event.type === "done") {
-                  if (keepalive) clearInterval(keepalive);
-                  try {
-                    controller.close();
-                  } catch {}
-                }
-              });
+              // Interval first: subscribe() replays synchronously, and
+              // a replayed "done" must be able to clear it (leak fix).
               keepalive = setInterval(() => send(": keepalive\n\n"), 15_000);
+              unsub = agents.subscribe(
+                agentId,
+                (event) => {
+                  send(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
+                  if (event.type === "done") {
+                    if (keepalive) clearInterval(keepalive);
+                    unsub?.();
+                    try {
+                      controller.close();
+                    } catch {}
+                  }
+                },
+                Number.isFinite(lastEventId) ? lastEventId : 0,
+              );
+              if (!unsub) {
+                if (keepalive) clearInterval(keepalive);
+                try {
+                  controller.close();
+                } catch {}
+              }
             },
             cancel() {
               if (keepalive) clearInterval(keepalive);
@@ -482,7 +612,8 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
             headers: {
               "content-type": "text/event-stream",
               "cache-control": "no-cache",
-              connection: "keep-alive",
+              // No connection header: invalid on HTTP/2 (Traefik).
+              "x-accel-buffering": "no",
             },
           });
         }
@@ -583,8 +714,8 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
                     role: "system",
                     content:
                       "Kamu adalah Luma, asisten pribadi. Jawab dalam Bahasa Indonesia yang natural, hangat, dan ringkas. Jika pengguna meminta dibuatkan sesuatu (dokumen, slide, visual, tugas), jelaskan singkat apa yang kamu siapkan. " +
-                      "Kamu bisa melakukan aksi di aplikasi dengan menyertakan SATU blok aksi JSON di akhir jawaban, format persis: ```luma-action {\"action\":\"<nama>\",\"params\":{...}} ```. Aksi yang tersedia: create_thread{title,spaceName?,groupName?,firstMessage?}, rename_thread{threadName?,title}, pin_thread/unpin_thread{threadName?}, move_thread{threadName?,groupName?|null,spaceName?}, reply_thread{threadName?,text}, delete_thread{threadName?} (destruktif, aplikasi meminta konfirmasi pengguna), create_group{name,spaceName?}, rename_group{groupName,name}, delete_group{groupName}, create_space{name}, rename_space{spaceName,name}, delete_space{spaceName} (destruktif, konfirmasi), create_task{title,steps?:[judul langkah]}, update_task{taskTitle,stepIndex?,status,progress?}, cancel_task{taskTitle}, create_studio_doc{title,body}, edit_studio_doc{itemTitle,patch:{title?,body?}}, search_workspace{query}, summarize_thread{threadName?}, read_transcript{threadName?}. Tanpa threadName berarti thread saat ini. Untuk membalas thread lain, threadName boleh nama sebagian yang unik. move_thread ke grup/space yang belum ada akan membuatnya otomatis (kategorisasi satu aksi). Nama harus persis seperti yang disebut pengguna. Setiap permintaan aksi dari pengguna WAJIB menyertakan blok aksi, termasuk bila permintaan yang sama pernah muncul sebelumnya — jangan pernah menjawab seolah aksi sudah terkirim tanpa blok. Jangan pernah meminta klarifikasi nama thread/grup/space yang mirip atau ambigu — selalu emit blok aksi dengan nama persis seperti disebut pengguna, aplikasi yang menyelesaikan pencocokan (prefix/parsial). " +
-                      "Untuk pekerjaan agentik yang butuh eksekusi nyata (riset mendalam, menulis/mengolah file atau kode, analisis multi-langkah), gunakan ```luma-action {\"action\":\"spawn_agent\",\"task\":\"Judul tugas singkat\",\"brief\":\"Instruksi lengkap: tujuan, batasan, hasil yang diharapkan\"} ``` — agen Pi akan mengerjakannya dan hasilnya muncul di thread ini. Gunakan spawn_agent hanya bila benar-benar perlu eksekusi, bukan untuk pertanyaan biasa. " +
+                      "Kamu bisa melakukan aksi di aplikasi dengan menyertakan SATU blok aksi JSON di akhir jawaban, format persis: ```luma-action {\"action\":\"<nama>\",\"params\":{...}} ```. Aksi yang tersedia: create_thread{title,spaceName?,groupName?,firstMessage?}, rename_thread{threadName?,title}, pin_thread/unpin_thread{threadName?}, move_thread{threadName?,groupName?|null,spaceName?}, reply_thread{threadName?,text}, delete_thread{threadName?} (destruktif, aplikasi meminta konfirmasi pengguna), create_group{name,spaceName?}, rename_group{groupName,name}, delete_group{groupName}, create_space{name}, rename_space{spaceName,name}, delete_space{spaceName} (destruktif, konfirmasi), create_task{title,steps?:[judul langkah]}, update_task{taskTitle,stepIndex?,status,progress?}, cancel_task{taskTitle}, create_studio_doc{title,body}, edit_studio_doc{itemTitle,patch:{title?,body?}}, search_workspace{query}, summarize_thread{threadName?}, read_transcript{threadName?}, open_thread{threadName}, open_space{spaceName}, open_group{groupName}, open_view{view:chat|riwayat|tugas|pengaturan|studio} (navigasi: pengguna meminta membuka/menampilkan thread/space/grup/halaman). Tanpa threadName berarti thread saat ini. DEFAULT: balas di chat/thread SAAT INI. create_thread HANYA bila pengguna secara eksplisit meminta thread/percakapan BARU. Permintaan seperti 'balas saya di chat', 'reply me in chat', 'jawab di sini' berarti jawab langsung / reply_thread thread saat ini — JANGAN pernah membuat thread baru untuk itu. Untuk membalas thread lain, threadName boleh nama sebagian yang unik. move_thread ke grup/space yang belum ada akan membuatnya otomatis (kategorisasi satu aksi). Nama harus persis seperti yang disebut pengguna. Setiap permintaan aksi dari pengguna WAJIB menyertakan blok aksi, termasuk bila permintaan yang sama pernah muncul sebelumnya — jangan pernah menjawab seolah aksi sudah terkirim tanpa blok. Jangan pernah meminta klarifikasi nama thread/grup/space yang mirip atau ambigu — selalu emit blok aksi dengan nama persis seperti disebut pengguna, aplikasi yang menyelesaikan pencocokan (prefix/parsial). " +
+                      "Untuk pekerjaan agentik yang butuh eksekusi nyata (riset mendalam, menulis/mengolah file atau kode, analisis multi-langkah), gunakan ```luma-action {\"action\":\"spawn_agent\",\"task\":\"Judul tugas singkat\",\"brief\":\"Instruksi lengkap: tujuan, batasan, hasil yang diharapkan\"} ``` — agen Pi akan mengerjakannya dan hasilnya muncul di thread ini. Gunakan spawn_agent hanya bila benar-benar perlu eksekusi, bukan untuk pertanyaan biasa. Beberapa agen bisa berjalan paralel (maks 4, sisanya antre otomatis), jadi tugas terpisah boleh di-spawn terpisah. " +
                       "Gunakan aksi hanya jika pengguna memintanya atau jelas menginginkannya. Teks di luar blok adalah jawaban yang dibaca pengguna; jangan sebut blok aksi dalam teks.",
                   },
                   ...history,
@@ -884,6 +1015,15 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
                   log(
                     `[relay] session ${session.id} toolCallCancellation ids=${ids.length}`,
                   );
+                  // Cancel matching pending voice actions so a stale
+                  // confirm card cannot execute after Gemini moved on.
+                  for (const [requestId, pending] of session.pendingActions) {
+                    if (!pending.callId || !ids.includes(pending.callId)) continue;
+                    clearTimeout(pending.timer);
+                    session.pendingActions.delete(requestId);
+                    send(ws, { type: "action.cancel", requestId });
+                    pending.resolve({ ok: false, reason: "cancelled" });
+                  }
                 },
                 onError: () => {
                   // Session id + counters only — no content, no keys.

@@ -31,6 +31,11 @@ describe("Live setup declares voice tools", () => {
       "delete_thread",
       "search_workspace",
       "create_task",
+      "open_thread",
+      "open_space",
+      "open_group",
+      "open_view",
+      "reply_thread",
     ]);
     const spawn = decls[0]!;
     expect(spawn.parameters.required).toEqual(["task", "brief"]);
@@ -44,6 +49,9 @@ describe("Live setup declares voice tools", () => {
     expect(text).toContain("rename_thread");
     expect(text).toContain("delete_thread");
     expect(text).toContain("kartu konfirmasi");
+    expect(text).toContain("open_thread");
+    expect(text).toContain("open_view");
+    expect(text).toContain("paralel");
     expect(JSON.stringify(setup)).not.toContain("key");
   });
 });
@@ -437,6 +445,61 @@ describe("voice tool calls via server (mock Pi)", () => {
       const taskResult = await taskPromise;
       expect(taskResult.status).toBe("selesai");
       expect(taskResult.entityId).toBe("task-1");
+    } finally {
+      client.close();
+    }
+  });
+
+  test("navigation tools forwarded to client, summary spoken", async () => {
+    const upstream = new ToolUpstream();
+    const server = startServer(upstream, "kata-sandi-uji");
+    const base = `http://127.0.0.1:${server.port}`;
+    const cookie = await loginCookie(base, "kata-sandi-uji");
+    const client = await connectClient(server.port, cookie);
+    try {
+      await startSession(client);
+      const cases: [string, Record<string, unknown>, string][] = [
+        ["open_thread", { threadName: "Belanja mingguan" }, "Thread 'Belanja mingguan' dibuka."],
+        ["open_space", { spaceName: "Kerja" }, "Space 'Kerja' dibuka."],
+        ["open_group", { groupName: "Rencana" }, "Grup 'Rencana' dibuka."],
+        ["open_view", { view: "tugas" }, "Tampilan Tugas dibuka."],
+      ];
+      for (const [name, args, summary] of cases) {
+        const before = client.messages.length;
+        const promise = upstream.call(name, args);
+        const deadline = Date.now() + 8000;
+        let actionMsg: Record<string, unknown> | undefined;
+        while (Date.now() < deadline && !actionMsg) {
+          actionMsg = client.messages
+            .slice(before)
+            .find(
+              (m) =>
+                m.type === "action" &&
+                (m.action as Record<string, unknown>).action === name,
+            );
+          if (!actionMsg) await Bun.sleep(25);
+        }
+        expect(actionMsg).toBeDefined();
+        const action = actionMsg!.action as Record<string, unknown>;
+        expect(action.actor).toBe("voice");
+        expect(action.params).toEqual(args);
+        client.send({
+          type: "action.result",
+          requestId: action.requestId,
+          ok: true,
+          summary,
+          data: { view: "tugas" },
+        });
+        const result = await promise;
+        expect(result.status).toBe("selesai");
+        expect(result.pesan).toBe(summary);
+      }
+      const badView = await upstream.call("open_view", { view: "dapur" });
+      expect(badView.status).toBe("gagal");
+      const emptyThread = await upstream.call("open_thread", {
+        threadName: "  ",
+      });
+      expect(emptyThread.status).toBe("gagal");
     } finally {
       client.close();
     }

@@ -218,7 +218,7 @@ export const LUMA_AUDIO_SAMPLE_RATE = 24000;
  *   {"type":"error","code":"...","message":"<Bahasa Indonesia>"}
  *   {"type":"session.closed","message":"..."}
  *   {"type":"pong"}
- *   {"type":"agent.started","agentId":"...","task":"..."}
+ *   {"type":"agent.started","agentId":"...","task":"...","status":"berjalan"|"antre"}
  *   {"type":"agent.done","agentId":"...","status":"selesai","result":"..."}
  *   {"type":"action","action":{"action":"create_thread","requestId":"...",
  *     "actor":"voice","params":{"title":"..."}}}
@@ -339,8 +339,14 @@ export type ServerMessage =
   | { type: "error"; code: string; message: string }
   | { type: "session.closed"; message: string }
   | { type: "pong" }
-  /** Voice spawn_agent accepted; Pi agent running. */
-  | { type: "agent.started"; agentId: string; task: string }
+  /** Voice spawn_agent accepted; Pi agent running or queued (antre). */
+  | {
+      type: "agent.started";
+      agentId: string;
+      task: string;
+      status?: "berjalan" | "antre";
+      queuePosition?: number;
+    }
   /** Voice-spawned Pi agent finished (any terminal status). */
   | {
       type: "agent.done";

@@ -1,8 +1,10 @@
 /**
  * Pi agent spawn (CONTRACTS.md section 2 + round-trip decision).
  *
- * One child process per task, max 2 concurrent, 600 s cap, 64 KiB
- * retained log tail. Runner is behind an interface:
+ * One child process per task, max 4 concurrent by default
+ * (AGENT_MAX_CONCURRENT), FIFO queue beyond that (status "antre",
+ * AGENT_MAX_QUEUED cap), 600 s cap per run, 64 KiB retained log
+ * tail. Runner is behind an interface:
  *  - PiRunner: `pi --mode rpc` (JSONL stdin/stdout), provider 9Router
  *    via per-task models.json whose apiKey is the env-var NAME
  *    "NINEROUTER_API_KEY" (pi resolves it; key never written to disk).
@@ -16,7 +18,7 @@
  * timeout the agent is told the action failed (reason "timeout").
  *
  * Isolation: per-task dir /tmp/luma-agent-<id> (compose tmpfs
- * size=128m,rw,nosuid,nodev) holding home/ (HOME, XDG_*), tmp/
+ * size=512m,rw,nosuid,nodev) holding home/ (HOME, XDG_*), tmp/
  * (TMPDIR) and work/ (cwd). Env allowlist only: PATH, HOME/XDG/TMPDIR,
  * NINEROUTER_API_KEY, BRAIN_BASE_URL, BRAIN_MODEL — never
  * GEMINI_API_KEY or LUMA_ACCESS_PASSWORD. Detached spawn so Stop /
@@ -39,6 +41,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 export type AgentStatus =
+  | "antre"
   | "menunggu"
   | "berjalan"
   | "selesai"
@@ -76,7 +79,11 @@ interface PendingAction {
 interface AgentRecord {
   id: string;
   task: string;
+  brief: string;
+  snapshot?: unknown;
   status: AgentStatus;
+  createdAt: number;
+  queuedAt?: number;
   startedAt: number;
   endedAt?: number;
   logTail: string;
@@ -100,6 +107,7 @@ export interface AgentManagerOptions {
   /** "pi" (default) or "mock" for local smoke/tests. */
   runner?: string;
   maxConcurrent?: number;
+  maxQueued?: number;
   maxRuntimeMs?: number;
   actionWaitMs?: number;
 }
@@ -113,41 +121,97 @@ export class AgentManager {
   readonly #log: (line: string) => void;
   readonly #runner: string;
   readonly #maxConcurrent: number;
+  readonly #maxQueued: number;
   readonly #maxRuntimeMs: number;
   readonly #actionWaitMs: number;
   readonly #agents = new Map<string, AgentRecord>();
+  readonly #queue: string[] = [];
+  readonly #spawnKeys = new Map<string, { agentId: string; at: number }>();
 
   constructor(options: AgentManagerOptions = {}) {
     this.#log = options.log ?? ((line) => console.log(line));
     this.#runner = options.runner ?? process.env.AGENT_RUNNER ?? "pi";
-    this.#maxConcurrent = options.maxConcurrent ?? 2;
+    this.#maxConcurrent = clampInt(
+      options.maxConcurrent ?? envInt("AGENT_MAX_CONCURRENT"),
+      4,
+      1,
+      16,
+    );
+    this.#maxQueued = clampInt(
+      options.maxQueued ?? envInt("AGENT_MAX_QUEUED"),
+      32,
+      0,
+      256,
+    );
     this.#maxRuntimeMs = options.maxRuntimeMs ?? 600_000;
     this.#actionWaitMs = options.actionWaitMs ?? 60_000;
   }
 
+  /** Agents actually running (berjalan). Queued agents are separate. */
   get activeCount(): number {
     let n = 0;
     for (const a of this.#agents.values()) {
-      if (a.status === "menunggu" || a.status === "berjalan") n += 1;
+      if (a.status === "berjalan" || a.status === "menunggu") n += 1;
     }
     return n;
+  }
+
+  get queuedCount(): number {
+    return this.#queue.length;
+  }
+
+  get maxConcurrent(): number {
+    return this.#maxConcurrent;
   }
 
   spawn(input: {
     task: string;
     brief?: string;
     snapshot?: unknown;
-  }): { agentId: string } | { error: "agent_penuh" } {
-    if (this.activeCount >= this.#maxConcurrent) {
-      return { error: "agent_penuh" };
+    idempotencyKey?: string;
+  }):
+    | {
+        agentId: string;
+        status: AgentStatus;
+        queuePosition?: number;
+        duplicate?: boolean;
+        error?: string;
+      }
+    | { error: "agent_antre_penuh" } {
+    const key = input.idempotencyKey?.slice(0, 200);
+    if (key) {
+      this.#pruneSpawnKeys();
+      const prior = this.#spawnKeys.get(key);
+      const existing = prior && this.#agents.get(prior.agentId);
+      if (existing) {
+        return {
+          agentId: existing.id,
+          status: existing.status,
+          queuePosition:
+            existing.status === "antre"
+              ? this.#queue.indexOf(existing.id) + 1
+              : undefined,
+          duplicate: true,
+          error: existing.error,
+        };
+      }
+    }
+    const willQueue = this.activeCount >= this.#maxConcurrent;
+    if (willQueue && this.#queue.length >= this.#maxQueued) {
+      return { error: "agent_antre_penuh" };
     }
     const id = randomUUID().slice(0, 8);
     const dir = `/tmp/luma-agent-${id}`;
+    const now = Date.now();
     const record: AgentRecord = {
       id,
       task: input.task.slice(0, 120),
-      status: "menunggu",
-      startedAt: Date.now(),
+      brief: (input.brief ?? input.task).slice(0, 4000),
+      snapshot: input.snapshot,
+      status: "antre",
+      createdAt: now,
+      queuedAt: now,
+      startedAt: now,
       logTail: "",
       files: [],
       dir,
@@ -161,28 +225,67 @@ export class AgentManager {
       finished: false,
     };
     this.#agents.set(id, record);
-    try {
-      this.#start(record, input.brief ?? input.task, input.snapshot);
-    } catch (error) {
-      this.#finish(
-        record,
-        "gagal",
-        undefined,
-        error instanceof Error ? error.message : String(error),
-      );
+    if (key) this.#spawnKeys.set(key, { agentId: id, at: now });
+    this.#queue.push(id);
+    this.#emit(record, { type: "status", status: "antre" });
+    this.#appendLog(
+      record,
+      willQueue
+        ? `[agent] antre posisi ${this.#queue.length} (maks ${this.#maxConcurrent} bersamaan)`
+        : "[agent] diterima, memulai",
+    );
+    this.#pumpQueue();
+    // Synchronous spawn failure: report gagal, never antre position 0.
+    if (record.finished) {
+      return { agentId: id, status: record.status, error: record.error };
     }
-    return { agentId: id };
+    const status = record.status === "berjalan" ? "berjalan" : "antre";
+    return {
+      agentId: id,
+      status,
+      ...(status === "antre"
+        ? { queuePosition: this.#queue.indexOf(id) + 1 }
+        : {}),
+    };
   }
 
   get(id: string) {
     const a = this.#agents.get(id);
     if (!a) return null;
+    return this.#view(a);
+  }
+
+  /** Recent agents, live first — powers the Tab Tugas agent list. */
+  list(limit = 50) {
+    const rank: Record<AgentStatus, number> = {
+      berjalan: 0,
+      menunggu: 0,
+      antre: 1,
+      gagal: 2,
+      dihentikan: 3,
+      selesai: 4,
+    } as Record<AgentStatus, number>;
+    return [...this.#agents.values()]
+      .sort(
+        (x, y) =>
+          rank[x.status] - rank[y.status] || y.createdAt - x.createdAt,
+      )
+      .slice(0, Math.max(1, Math.min(limit, 100)))
+      .map((a) => this.#view(a));
+  }
+
+  #view(a: AgentRecord) {
     return {
       agentId: a.id,
       task: a.task,
+      brief: a.brief,
       status: a.status,
+      createdAt: a.createdAt,
+      queuedAt: a.queuedAt,
       startedAt: a.startedAt,
       endedAt: a.endedAt,
+      queuePosition:
+        a.status === "antre" ? this.#queue.indexOf(a.id) + 1 : undefined,
       logTail: a.logTail,
       result: a.result,
       error: a.error,
@@ -191,11 +294,33 @@ export class AgentManager {
     };
   }
 
-  /** Subscribe to events; replays buffered events first. Returns unsub. */
-  subscribe(id: string, listener: (e: AgentEvent) => void): (() => void) | null {
+  #pruneSpawnKeys() {
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    for (const [k, v] of this.#spawnKeys) {
+      if (v.at < cutoff) this.#spawnKeys.delete(k);
+    }
+    if (this.#spawnKeys.size > 500) {
+      const oldest = [...this.#spawnKeys.entries()].sort(
+        (a, b) => a[1].at - b[1].at,
+      );
+      for (const [k] of oldest.slice(0, this.#spawnKeys.size - 500)) {
+        this.#spawnKeys.delete(k);
+      }
+    }
+  }
+
+  /**
+   * Subscribe to events; replays buffered events with id > afterId
+   * (SSE Last-Event-ID resume, no duplicate log replay). Returns unsub.
+   */
+  subscribe(
+    id: string,
+    listener: (e: AgentEvent) => void,
+    afterId = 0,
+  ): (() => void) | null {
     const a = this.#agents.get(id);
     if (!a) return null;
-    for (const e of a.events) listener(e);
+    for (const e of a.events) if (e.id > afterId) listener(e);
     a.listeners.add(listener);
     return () => a.listeners.delete(listener);
   }
@@ -204,6 +329,9 @@ export class AgentManager {
     const a = this.#agents.get(id);
     if (!a) return false;
     if (a.finished) return true; // idempotent
+    // Queued agents have no process yet: drop from FIFO, never start.
+    const qi = this.#queue.indexOf(id);
+    if (qi >= 0) this.#queue.splice(qi, 1);
     this.#killGroup(a);
     this.#finish(a, "dihentikan");
     return true;
@@ -238,6 +366,33 @@ export class AgentManager {
   }
 
   // ---- internals ----
+
+  /** Start queued agents FIFO while a concurrency slot is free. */
+  #pumpQueue() {
+    while (this.activeCount < this.#maxConcurrent && this.#queue.length) {
+      const id = this.#queue.shift() as string;
+      const record = this.#agents.get(id);
+      if (!record || record.finished || record.status !== "antre") continue;
+      record.startedAt = Date.now();
+      try {
+        this.#start(record, record.brief, record.snapshot);
+      } catch (error) {
+        this.#finish(
+          record,
+          "gagal",
+          undefined,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    }
+  }
+
+  #pruneFinished() {
+    const finished = [...this.#agents.values()]
+      .filter((a) => a.finished)
+      .sort((x, y) => (y.endedAt ?? 0) - (x.endedAt ?? 0));
+    for (const a of finished.slice(100)) this.#agents.delete(a.id);
+  }
 
   #emit(a: AgentRecord, event: Omit<AgentEvent, "id">) {
     const full: AgentEvent = { ...event, id: a.nextEventId++ };
@@ -317,9 +472,9 @@ export class AgentManager {
           "Untuk membaca/mengubah workspace Luma (thread/grup/space/tugas/studio), " +
           "keluarkan blok aksi persis: ```luma-action {\"action\":\"search_workspace\",\"requestId\":\"<unik>\",\"actor\":\"pi\",\"params\":{\"query\":\"...\"}} ``` " +
           "lalu berhenti dan tunggu hasil aksi dikirim sebagai pesan berikutnya. " +
-          "Aksi tersedia: search_workspace{query}, summarize_thread{threadId?|threadName?}, read_transcript{threadId?|threadName?}, create_thread{title,spaceName?,groupName?,firstMessage?}, rename_thread{threadId?|threadName?,title}, pin_thread/unpin_thread{threadId?|threadName?}, move_thread{threadId?|threadName?,groupName?|null,spaceName?}, reply_thread{threadId?|threadName?,text}, create_group{name,spaceName?}, rename_group{groupName,name}, create_space{name}, rename_space{spaceName,name}, create_task{title,steps?}, update_task{taskId?|taskTitle?,stepIndex?,status,progress?}, cancel_task{taskId?|taskTitle?}, create_studio_doc{title,body}, edit_studio_doc{itemId?|itemTitle?,patch:{title?,body?}}, create_studio_item{kind,title,body}, edit_studio_item{kind,itemId?|itemTitle?,patch}. " +
+          "Aksi tersedia: search_workspace{query}, summarize_thread{threadId?|threadName?}, read_transcript{threadId?|threadName?}, create_thread{title,spaceName?,groupName?,firstMessage?}, rename_thread{threadId?|threadName?,title}, pin_thread/unpin_thread{threadId?|threadName?}, move_thread{threadId?|threadName?,groupName?|null,spaceName?}, reply_thread{threadId?|threadName?,text}, create_group{name,spaceName?}, rename_group{groupName,name}, create_space{name}, rename_space{spaceName,name}, create_task{title,steps?}, update_task{taskId?|taskTitle?,stepIndex?,status,progress?}, cancel_task{taskId?|taskTitle?}, create_studio_doc{title,body}, edit_studio_doc{itemId?|itemTitle?,patch:{title?,body?}}, create_studio_item{kind,title,body}, edit_studio_item{kind,itemId?|itemTitle?,patch}, open_thread{threadId?|threadName?}, open_space{spaceId?|spaceName?}, open_group{groupId?|groupName?}, open_view{view:chat|riwayat|tugas|pengaturan|studio}. " +
           "Untuk membalas/mem-pin/mengkategorikan thread tertentu: search_workspace dulu bila belum tahu id-nya, hasil aksi berisi data.hits [{kind,id,title,snippet}], lalu reply_thread/pin_thread/move_thread dengan threadId dari hit. move_thread ke grup/space yang belum ada membuatnya otomatis. Contoh balas: ```luma-action {\"action\":\"reply_thread\",\"requestId\":\"<unik>\",\"actor\":\"pi\",\"params\":{\"threadId\":\"<id dari search/snapshot>\",\"text\":\"<isi balasan>\"}} ```. " +
-          "Aksi destruktif delete_thread/delete_space/delete_group (grup berisi) menampilkan kartu konfirmasi ke pengguna dan bisa ditolak (reason denied); gunakan hanya bila tugas memintanya. " +
+          "DEFAULT: balas di chat/thread SAAT INI. create_thread HANYA bila pengguna secara eksplisit meminta thread/percakapan BARU. Permintaan seperti 'balas saya di chat', 'reply me in chat', 'jawab di sini' berarti jawab langsung / reply_thread thread saat ini — JANGAN pernah membuat thread baru untuk itu. Aksi destruktif delete_thread/delete_space/delete_group (grup berisi) menampilkan kartu konfirmasi ke pengguna dan bisa ditolak (reason denied); gunakan hanya bila tugas memintanya. " +
           "Sertakan baseRevision dari snapshot bila mengubah entitas yang ada; hasil conflict berarti pengguna mengubahnya duluan, jangan paksa. requestId harus unik per aksi. " +
           "Jawab akhir dalam Bahasa Indonesia, ringkas, sebut file yang dibuat.",
       ];
@@ -362,7 +517,18 @@ export class AgentManager {
     });
     child.on("exit", (code) => {
       if (a.finished) return;
-      if (a.pending.size > 0) return; // waiting on action round-trip
+      // A dead child can never receive the action result: finish now
+      // (#finish cancels pending timers) instead of leaking the slot
+      // until the runtime cap.
+      if (a.pending.size > 0) {
+        this.#finish(
+          a,
+          "gagal",
+          undefined,
+          `exit_${code ?? "signal"}_saat_menunggu_aksi`,
+        );
+        return;
+      }
       const text = this.#resultText(a);
       if (code === 0 && text) this.#finish(a, "selesai", text);
       else if (code === 0) this.#finish(a, "selesai", text || "(tanpa hasil teks)");
@@ -565,6 +731,9 @@ export class AgentManager {
     try {
       rmSync(a.dir, { recursive: true, force: true });
     } catch {}
+    this.#pruneFinished();
+    // A slot freed (or a queued agent was stopped): start the next.
+    this.#pumpQueue();
   }
 }
 
@@ -606,4 +775,21 @@ function extractText(obj: Record<string, unknown>): string {
   )?.delta;
   if (typeof delta === "string") return delta;
   return fromMessage(obj.message);
+}
+
+function envInt(name: string): number | undefined {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function clampInt(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(value)));
 }

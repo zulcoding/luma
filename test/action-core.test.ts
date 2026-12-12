@@ -161,7 +161,7 @@ describe("thread actions", () => {
     expect(th.messages[th.messages.length - 1].role).toBe("luma");
   });
 
-  test("create_thread in group with firstMessage, Pi does not steal focus", () => {
+  test("create_thread in group with firstMessage, opens created thread", () => {
     const s = freshState();
     const out = run(
       s,
@@ -173,7 +173,9 @@ describe("thread actions", () => {
     const nt = s.threads.find((t: any) => t.id === out.result.entityId);
     expect(nt.groupId).toBe("gr-rencana");
     expect(nt.messages[0].text).toBe("Halo");
-    expect(s.prefs.activeThreadId).toBe("th-jadwal");
+    expect(s.prefs.activeThreadId).toBe(out.result.entityId);
+    expect(s.prefs.activeSpaceId).toBe(nt.spaceId);
+    expect(s.prefs.view).toBe("chat");
   });
 
   test("ambiguous + not_found name resolution", () => {

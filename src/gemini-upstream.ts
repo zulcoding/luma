@@ -54,6 +54,7 @@ export const TOOL_SYSTEM_INSTRUCTION =
   "sedang dikerjakan; hasil lengkapnya akan muncul di thread dan " +
   "kamu akan diberi tahu saat selesai untuk melaporkannya. Jika " +
   "pengguna meminta thread/percakapan baru, panggil create_thread. " +
+  "DEFAULT: balas di chat/thread SAAT INI. create_thread HANYA bila pengguna secara eksplisit meminta thread/percakapan BARU. Permintaan seperti 'balas saya di chat', 'reply me in chat', 'jawab di sini' berarti jawab langsung / reply_thread thread saat ini — JANGAN pernah membuat thread baru untuk itu. " +
   "Jika pengguna meminta mengganti nama thread ini, panggil " +
   "rename_thread. Jika pengguna meminta menyematkan/melepas sematan " +
   "thread, panggil pin_thread/unpin_thread. Jika pengguna meminta " +
@@ -62,7 +63,12 @@ export const TOOL_SYSTEM_INSTRUCTION =
   "pengguna; jangan mengklaim terhapus sebelum hasil alat kembali. " +
   "Jika pengguna meminta mencari di workspace/percakapan, panggil " +
   "search_workspace. Jika pengguna meminta dibuatkan tugas/catatan " +
-  "tugas sederhana, panggil create_task. Jangan panggil alat untuk " +
+  "tugas sederhana, panggil create_task. Jika pengguna meminta " +
+  "membuka/menampilkan thread, space, grup, atau halaman aplikasi " +
+  "(chat, riwayat, tugas, pengaturan, studio), panggil open_thread/" +
+  "open_space/open_group/open_view agar tampilan berpindah; sebutkan " +
+  "hasilnya singkat. Beberapa tugas agen bisa berjalan paralel; " +
+  "bila antre, beri tahu pengguna tugasnya antre. Jangan panggil alat untuk " +
   "pertanyaan biasa yang bisa kamu jawab langsung. Jangan " +
   "mengarang hasil tugas sebelum agen selesai.";
 
@@ -92,7 +98,7 @@ export const LUMA_LIVE_TOOLS = [
       },
       {
         name: "create_thread",
-        description: "Buat thread percakapan baru di aplikasi Luma.",
+        description: "Buat thread percakapan BARU. Hanya bila pengguna eksplisit meminta thread baru; untuk membalas di chat saat ini jangan pakai alat ini, jawab langsung saja.",
         parameters: {
           type: "OBJECT",
           properties: {
@@ -194,6 +200,86 @@ export const LUMA_LIVE_TOOLS = [
             },
           },
           required: ["title"],
+        },
+      },
+      {
+        name: "open_thread",
+        description:
+          "Buka/tampilkan thread percakapan tertentu di aplikasi (navigasi suara).",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            threadName: {
+              type: "STRING",
+              description: "Judul thread yang dibuka.",
+            },
+          },
+          required: ["threadName"],
+        },
+      },
+      {
+        name: "open_space",
+        description: "Buka/tampilkan space tertentu di aplikasi.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            spaceName: {
+              type: "STRING",
+              description: "Nama space yang dibuka.",
+            },
+          },
+          required: ["spaceName"],
+        },
+      },
+      {
+        name: "open_group",
+        description: "Buka/tampilkan grup thread tertentu di aplikasi.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            groupName: {
+              type: "STRING",
+              description: "Nama grup yang dibuka.",
+            },
+          },
+          required: ["groupName"],
+        },
+      },
+      {
+        name: "open_view",
+        description:
+          "Buka halaman aplikasi: chat, riwayat, tugas, pengaturan, atau studio.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            view: {
+              type: "STRING",
+              description:
+                "Halaman tujuan: chat | riwayat | tugas | pengaturan | studio.",
+              enum: ["chat", "riwayat", "tugas", "pengaturan", "studio"],
+            },
+          },
+          required: ["view"],
+        },
+      },
+      {
+        name: "reply_thread",
+        description:
+          "Kirim balasan teks ke chat/thread SAAT INI (default) atau thread bernama. Pakai ini bila pengguna meminta dibalas di chat; jangan buat thread baru.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            text: {
+              type: "STRING",
+              description: "Isi balasan teks yang dikirim ke chat.",
+            },
+            threadName: {
+              type: "STRING",
+              description:
+                "Nama thread tujuan (opsional; kosong = thread panggilan saat ini).",
+            },
+          },
+          required: ["text"],
         },
       },
     ],
