@@ -22,6 +22,7 @@ import {
   parseClientMessage,
   ProtocolError,
   SessionStateMachine,
+  TurnIdAssigner,
   type ServerMessage,
 } from "./contract.ts";
 import type {
@@ -77,6 +78,8 @@ interface SessionData {
   micPeak: number;
   turnsOut: number;
   audioFramesOut: number;
+  /** Per-session spoken-turn identity for transcript dedupe. */
+  turnIds: TurnIdAssigner;
   /** Voice actions awaiting client action.result, by requestId. */
   pendingActions: Map<
     string,
@@ -827,6 +830,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         micPeak: 0,
         turnsOut: 0,
         audioFramesOut: 0,
+        turnIds: new TurnIdAssigner(),
         pendingActions: new Map(),
         agentUnsubs: new Set(),
       };
@@ -954,6 +958,10 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
                 onTurn: (turn) => {
                   const mapped = mapUpstreamTurn(turn, session.startedAtMs);
                   if (mapped) {
+                    mapped.turnId = session.turnIds.assign(
+                      mapped.speaker,
+                      mapped.final,
+                    );
                     session.turnsOut += 1;
                     send(ws, mapped);
                   }

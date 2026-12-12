@@ -2116,7 +2116,7 @@ var call={
   playCtx:null,playHead:0,sources:[],simTimers:[],connectTimer:null,
   micLevel:0,threadId:null,
   mirrorProv:{}, /* speaker -> msgId provisional bubble in chat */
-  mirrorLastFinal:null /* {speaker,text} dedupe repeated finals */
+  mirrorSeenFinals:{} /* turnId -> 1, dedupe replayed final events only */
 };
 function callElapsed(){return call.active?Math.floor((Date.now()-call.startedAt)/1000):0;}
 function relayWsUrl(){
@@ -2189,21 +2189,23 @@ function setCallView(v){
   call.view=v;renderCallChrome();
   if(v==="orb")toast("Panggilan berjalan di latar belakang · ketuk ikon untuk kembali");
 }
-function addCallTurn(speaker,text,atSec,final){
+function addCallTurn(speaker,text,atSec,final,turnId){
   var last=call.turns[call.turns.length-1];
-  if(last&&last.speaker===speaker&&!last.final){
+  if(last&&last.speaker===speaker&&!last.final&&
+     (!turnId||!last.turnId||last.turnId===turnId)){
     last.text=text;last.final=final;last.atSec=atSec;
-  }else{
-    call.turns.push({speaker:speaker,text:text,atSec:atSec,final:final});
+    if(turnId)last.turnId=turnId;
+  }else if(!(final&&turnId&&call.mirrorSeenFinals[turnId])){
+    call.turns.push({speaker:speaker,text:text,atSec:atSec,final:final,turnId:turnId});
   }
-  mirrorCallTurn(speaker,text,final);
+  mirrorCallTurn(speaker,text,final,turnId);
   renderCallChrome();
 }
 /* Live voice turns mirror into the call thread chat in realtime:
    interim updates one provisional bubble (never persisted), final
    replaces it and saves. Posting stays in the call thread even if
    the user switches threads mid-call. */
-function mirrorCallTurn(speaker,text,final){
+function mirrorCallTurn(speaker,text,final,turnId){
   text=String(text||"").trim();
   if(!text||!call.threadId)return;
   var thread=threadById(call.threadId);
@@ -2229,9 +2231,10 @@ function mirrorCallTurn(speaker,text,final){
     if(viewing){renderView();scrollChatBottom();}
     return;
   }
-  /* final: dedupe repeated final (e.g. greeting re-emitted) */
-  if(call.mirrorLastFinal&&call.mirrorLastFinal.speaker===speaker&&
-     call.mirrorLastFinal.text===text&&!provMsg())return;
+  /* final: dedupe only a replay of the same turn event (same turnId).
+     A separate utterance with identical text is a new turn and must
+     mirror again; events without a turnId are never text-deduped. */
+  if(turnId&&call.mirrorSeenFinals[turnId])return;
   var fm=provMsg();
   if(fm){
     fm.text=text;delete fm.provisional;fm.ts=Date.now();
@@ -2240,7 +2243,7 @@ function mirrorCallTurn(speaker,text,final){
       ts:Date.now(),voice:true});
   }
   delete call.mirrorProv[speaker];
-  call.mirrorLastFinal={speaker:speaker,text:text};
+  if(turnId)call.mirrorSeenFinals[turnId]=1;
   thread.updatedAt=Date.now();
   if(thread!==temporaryThread)save();
   render();
@@ -2383,7 +2386,7 @@ function connectRelay(){
         startMicStreaming();
       }
     }else if(m.type==="transcript"){
-      addCallTurn(m.speaker,m.text,typeof m.atSec==="number"?m.atSec:callElapsed(),!!m.final);
+      addCallTurn(m.speaker,m.text,typeof m.atSec==="number"?m.atSec:callElapsed(),!!m.final,m.turnId);
       if(m.final&&m.speaker==="Anda"){
         var cmd=m.text.match(/buatkan tugas (.+?)\.?$/i)||m.text.match(/^buat tugas\s*:\s*(.+)$/i);
         if(cmd)handleCommand(activeThread()||newThread(),"Buat tugas: "+cmd[1]);
@@ -2438,7 +2441,7 @@ function startCall(){
   }catch(e){call.playCtx=null;call.micCtx=null;}
   call.active=true;call.view="float";call.startedAt=Date.now();
   call.turns=[];call.muted=false;call.source="simulasi";call.micLevel=0;
-  call.mirrorProv={};call.mirrorLastFinal=null;
+  call.mirrorProv={};call.mirrorSeenFinals={};
   var thread=activeThread()||newThread();
   call.threadId=thread.id;
   setCallStatus("Menghubungkan…","Menghubungkan ke relay suara");
