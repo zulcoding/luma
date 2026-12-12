@@ -541,3 +541,12 @@ describe("agent reply/search/pin/categorize (Rizky regression)", () => {
     expect(s.threads[0].groupId).toBe(cg.result.entityId);
   });
 });
+
+test("reply prefix name beats substring clutter", () => {
+  const state = freshState();
+  state.threads.push({ id: "t-clutter", title: "hapus thread Belanja mingguan", spaceId: "s1", groupId: null, pinned: false, messages: [], updatedAt: 1 });
+  const r = run(state, "reply_thread", { threadName: "Belanja", text: "beli kopi juga ya" });
+  expect(r.result.ok).toBe(true);
+  const t = state.threads.find((x: any) => x.title === "Belanja mingguan");
+  expect(t.messages.some((m: any) => m.text.includes("beli kopi"))).toBe(true);
+});

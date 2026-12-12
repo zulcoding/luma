@@ -129,6 +129,19 @@ function lumaActResolve(list,id,name,nameKey){
   if(ci.length===1)return{item:ci[0]};
   if(ci.length>1)return{error:"ambiguous",
     candidates:ci.map(function(x){return x[nameKey];})};
+  /* Prefix match beats substring: "Belanja" -> "Belanja mingguan"
+     even when clutter threads merely contain the word. */
+  var prefix=list.filter(function(x){
+    return String(x[nameKey]||"").toLowerCase().indexOf(lower)===0;});
+  if(prefix.length===1)return{item:prefix[0]};
+  if(prefix.length>1){
+    var sorted=prefix.slice().sort(function(a,b){
+      return String(a[nameKey]).length-String(b[nameKey]).length;});
+    if(String(sorted[0][nameKey]).length<String(sorted[1][nameKey]).length)
+      return{item:sorted[0]};
+    return{error:"ambiguous",
+      candidates:prefix.map(function(x){return x[nameKey];})};
+  }
   /* Unique partial (substring) match: agents often refer to a thread
      by a shortened name ("Belanja" for "Belanja mingguan"). */
   var partial=list.filter(function(x){
