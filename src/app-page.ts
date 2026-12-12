@@ -1452,6 +1452,17 @@ function handleCommand(thread,text){
     save();render();scrollChatBottom();
     return true;
   }
+  var balas=trimmed.match(/^balas thread\s+(.+?)\s+dengan pesan\s*:\s*(.+)$/i);
+  if(balas){
+    executeWorkspaceAction({action:"reply_thread",actor:"user",
+      params:{threadName:balas[1].trim(),text:balas[2].trim()}})
+      .then(function(result){
+      thread.messages.push({id:uid("m"),role:"luma",ts:Date.now(),
+        text:result.summary||"Pesan terkirim."});
+      thread.updatedAt=Date.now();save();render();scrollChatBottom();
+    });
+    return true;
+  }
   var del=trimmed.match(/^hapus thread\\s+(.+)$/i);
   if(del){
     executeWorkspaceAction({action:"delete_thread",actor:"user",
