@@ -82,8 +82,11 @@ interface SessionData {
         summary?: string;
         entityId?: string;
         reason?: string;
+        data?: unknown;
       }) => void;
       timer: ReturnType<typeof setTimeout>;
+      /** Confirm card shown client-side: hold the tool result longer. */
+      extend: () => void;
     }
   >;
   /** Agent event subscriptions to drop when the socket closes. */
@@ -265,31 +268,70 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       };
     }
 
-    if (call.name === "create_thread" || call.name === "rename_thread") {
+    const VOICE_FORWARD = new Set([
+      "create_thread",
+      "rename_thread",
+      "pin_thread",
+      "unpin_thread",
+      "delete_thread",
+      "search_workspace",
+      "create_task",
+    ]);
+    if (VOICE_FORWARD.has(call.name)) {
+      const params: Record<string, unknown> = {};
       const title = argText("title").slice(0, 80);
-      if (!title) {
-        return { status: "gagal", pesan: "Judul thread kosong." };
+      const threadName = argText("threadName").slice(0, 80);
+      const query = argText("query").slice(0, 120);
+      if (call.name === "create_thread" || call.name === "rename_thread") {
+        if (!title) return { status: "gagal", pesan: "Judul thread kosong." };
+        params.title = title;
+      } else if (call.name === "search_workspace") {
+        if (!query)
+          return { status: "gagal", pesan: "Kata kunci pencarian kosong." };
+        params.query = query;
+      } else if (call.name === "create_task") {
+        if (!title) return { status: "gagal", pesan: "Judul tugas kosong." };
+        params.title = title;
+        if (Array.isArray(call.args.steps)) {
+          params.steps = call.args.steps
+            .filter((x): x is string => typeof x === "string")
+            .map((x) => x.slice(0, 120))
+            .slice(0, 12);
+        }
+      } else if (threadName) {
+        params.threadName = threadName;
       }
+      const destructive = call.name === "delete_thread";
       const requestId = randomUUID();
       const result = await new Promise<{
         ok: boolean;
         summary?: string;
         entityId?: string;
         reason?: string;
+        data?: unknown;
       }>((resolve) => {
-        const timer = setTimeout(() => {
-          session.pendingActions.delete(requestId);
-          resolve({ ok: false, reason: "timeout" });
-        }, 15_000);
-        session.pendingActions.set(requestId, { resolve, timer });
+        let timer: ReturnType<typeof setTimeout>;
+        const arm = (ms: number) => {
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            session.pendingActions.delete(requestId);
+            resolve({ ok: false, reason: "timeout" });
+          }, ms);
+          const entry = session.pendingActions.get(requestId);
+          if (entry) entry.timer = timer;
+        };
+        // Destructive: confirm card may take a while; action.pending
+        // from the client re-arms this to the long deadline.
+        timer = setTimeout(() => {}, 0);
+        session.pendingActions.set(requestId, {
+          resolve,
+          timer,
+          extend: () => arm(120_000),
+        });
+        arm(destructive ? 120_000 : 15_000);
         send(ws, {
           type: "action",
-          action: {
-            action: call.name,
-            requestId,
-            actor: "voice",
-            params: { title },
-          },
+          action: { action: call.name, requestId, actor: "voice", params },
         });
       });
       log(
@@ -301,13 +343,16 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
             status: "selesai",
             pesan: result.summary ?? "Selesai.",
             ...(result.entityId ? { entityId: result.entityId } : {}),
+            ...(result.data !== undefined ? { data: result.data } : {}),
           }
         : {
             status: "gagal",
             pesan:
               result.reason === "timeout"
                 ? "Aplikasi tidak merespons. Coba lagi sebentar."
-                : (result.summary ?? "Aksi gagal dijalankan."),
+                : result.reason === "denied"
+                  ? "Pengguna membatalkan aksi di kartu konfirmasi."
+                  : (result.summary ?? "Aksi gagal dijalankan."),
           };
     }
 
@@ -538,7 +583,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
                     role: "system",
                     content:
                       "Kamu adalah Luma, asisten pribadi. Jawab dalam Bahasa Indonesia yang natural, hangat, dan ringkas. Jika pengguna meminta dibuatkan sesuatu (dokumen, slide, visual, tugas), jelaskan singkat apa yang kamu siapkan. " +
-                      "Kamu bisa melakukan aksi di aplikasi dengan menyertakan SATU blok aksi di akhir jawaban, format persis: ```luma-action {\"action\":\"create_thread\",\"title\":\"Judul thread\"} ``` untuk membuat thread percakapan baru, atau ```luma-action {\"action\":\"rename_thread\",\"title\":\"Judul baru\"} ``` untuk mengganti nama thread saat ini. " +
+                      "Kamu bisa melakukan aksi di aplikasi dengan menyertakan SATU blok aksi JSON di akhir jawaban, format persis: ```luma-action {\"action\":\"<nama>\",\"params\":{...}} ```. Aksi yang tersedia: create_thread{title,spaceName?,groupName?,firstMessage?}, rename_thread{threadName?,title}, pin_thread/unpin_thread{threadName?}, move_thread{threadName?,groupName?|null,spaceName?}, reply_thread{threadName,text}, delete_thread{threadName?} (destruktif, aplikasi meminta konfirmasi pengguna), create_group{name,spaceName?}, rename_group{groupName,name}, delete_group{groupName}, create_space{name}, rename_space{spaceName,name}, delete_space{spaceName} (destruktif, konfirmasi), create_task{title,steps?:[judul langkah]}, update_task{taskTitle,stepIndex?,status,progress?}, cancel_task{taskTitle}, create_studio_doc{title,body}, edit_studio_doc{itemTitle,patch:{title?,body?}}, search_workspace{query}, summarize_thread{threadName?}, read_transcript{threadName?}. Tanpa threadName berarti thread saat ini. Nama harus persis seperti yang disebut pengguna. " +
                       "Untuk pekerjaan agentik yang butuh eksekusi nyata (riset mendalam, menulis/mengolah file atau kode, analisis multi-langkah), gunakan ```luma-action {\"action\":\"spawn_agent\",\"task\":\"Judul tugas singkat\",\"brief\":\"Instruksi lengkap: tujuan, batasan, hasil yang diharapkan\"} ``` — agen Pi akan mengerjakannya dan hasilnya muncul di thread ini. Gunakan spawn_agent hanya bila benar-benar perlu eksekusi, bukan untuk pertanyaan biasa. " +
                       "Gunakan aksi hanya jika pengguna memintanya atau jelas menginginkannya. Teks di luar blok adalah jawaban yang dibaca pengguna; jangan sebut blok aksi dalam teks.",
                   },
@@ -749,7 +794,21 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
                 summary: message.summary,
                 entityId: message.entityId,
                 reason: message.reason,
+                data: message.data,
               });
+            }
+            return;
+          }
+
+          case "action.pending": {
+            // Destructive voice action: confirm card is on screen,
+            // hold the Gemini tool result while the user decides.
+            const pending = session.pendingActions.get(message.requestId);
+            if (pending) {
+              pending.extend();
+              log(
+                `[relay] session ${session.id} voice action pending konfirmasi`,
+              );
             }
             return;
           }

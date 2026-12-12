@@ -218,3 +218,38 @@ toolResponse — only provable in post-deploy E2E (call Luma, ask
 her to do a task, confirm spoken start + subtask + spoken result;
 ask create/rename thread by voice). Deploy: sync src/, rebuild,
 recreate, Traefik wait, visual UI confirm, then voice E2E.
+
+## Step 3 workspace actions (local, 2026-12-12, NOT deployed)
+
+Full luma-action set implemented. Pure executor src/action-core.ts
+(ACTION_CORE_JS embedded verbatim into the client, unit-tested by
+evaluation): pin/unpin/move/reply/delete thread, create/rename/
+delete group (destructive only when non-empty), create/rename/
+delete space, create/update/cancel task, create/edit studio doc +
+item (doc/slides/visual), search/summarize/read_transcript,
+reorganize_workspace ops. Envelope requestId idempotency (ledger
+last 200 in state, denied results stay denied on replay), actor
+glm|pi|voice|user, baseRevision optimistic conflict via per-entity
+rev + _fieldRev (same-field stale = conflict, user value kept;
+different field applies). ID matching + exact/case-insensitive
+unique name fallback, ambiguous -> reason ambiguous.
+Client wrapper: destructive -> confirm card with impact counts
+(queued, modal z-100 above call overlay), non-destructive -> undo
+toast 8 s restoring exact before-state (ledger preserved across
+undo). Brain prompt lists full set; client executes via same
+executor. Voice tools added: pin_thread, unpin_thread,
+delete_thread (confirm card; client sends action.pending, server
+extends tool deadline to 120 s, denied spoken), search_workspace
+(data returned), create_task. Pi prompt lists full set incl.
+destructive-confirm + baseRevision; Pi destructive also confirm
+card via same client path. Snapshot now carries rev for
+spaces/groups/tasks/studio too. Thread row-action icons: 30px hit
+target, higher-contrast --icon token dark+light.
+Tests: 66 pass (44 existing + 20 action-core + 2 voice), client-
+syntax green, bun build --target bun ok, smoke-agent SMOKE PASS,
+local boot healthz + GET / 200 with confirm card code present.
+NOT verified: real Gemini emitting new tools, browser visual of
+confirm card/undo toast/icon contrast, brain emitting full-set
+actions. Deploy: sync src/, rebuild, recreate, Traefik wait,
+visual UI confirm (desktop+mobile, dark+light), then E2E section 6
+items 2/3/6/7 + voice pin/search/create_task/delete-confirm.

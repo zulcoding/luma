@@ -26,6 +26,11 @@ describe("Live setup declares voice tools", () => {
       "spawn_agent",
       "create_thread",
       "rename_thread",
+      "pin_thread",
+      "unpin_thread",
+      "delete_thread",
+      "search_workspace",
+      "create_task",
     ]);
     const spawn = decls[0]!;
     expect(spawn.parameters.required).toEqual(["task", "brief"]);
@@ -37,6 +42,8 @@ describe("Live setup declares voice tools", () => {
     expect(text).toContain("spawn_agent");
     expect(text).toContain("create_thread");
     expect(text).toContain("rename_thread");
+    expect(text).toContain("delete_thread");
+    expect(text).toContain("kartu konfirmasi");
     expect(JSON.stringify(setup)).not.toContain("key");
   });
 });
@@ -326,6 +333,110 @@ describe("voice tool calls via server (mock Pi)", () => {
       expect(result.status).toBe("selesai");
       expect(result.pesan).toContain("Rencana Liburan");
       expect(result.entityId).toBe("th-baru");
+    } finally {
+      client.close();
+    }
+  });
+
+
+  test("delete_thread waits for confirm card (action.pending), denied result spoken", async () => {
+    const upstream = new ToolUpstream();
+    const server = startServer(upstream, "kata-sandi-uji");
+    const base = `http://127.0.0.1:${server.port}`;
+    const cookie = await loginCookie(base, "kata-sandi-uji");
+    const client = await connectClient(server.port, cookie);
+    try {
+      await startSession(client);
+      const resultPromise = upstream.call("delete_thread", {
+        threadName: "Jadwal hari ini",
+      });
+      const actionMsg = await client.waitFor(
+        (m) => m.type === "action",
+        "action delete",
+      );
+      const action = actionMsg.action as Record<string, unknown>;
+      expect(action.action).toBe("delete_thread");
+      expect((action.params as Record<string, unknown>).threadName).toBe(
+        "Jadwal hari ini",
+      );
+      // Client shows confirm card first, then user denies.
+      client.send({
+        type: "action.pending",
+        requestId: action.requestId,
+        summary: "Menunggu konfirmasi pengguna di layar.",
+      });
+      await Bun.sleep(50);
+      client.send({
+        type: "action.result",
+        requestId: action.requestId,
+        ok: false,
+        reason: "denied",
+        summary: "Aksi dibatalkan pengguna.",
+      });
+      const result = await resultPromise;
+      expect(result.status).toBe("gagal");
+      expect(String(result.pesan)).toContain("membatalkan");
+    } finally {
+      client.close();
+    }
+  });
+
+  test("search_workspace + create_task forwarded, data returns to voice", async () => {
+    const upstream = new ToolUpstream();
+    const server = startServer(upstream, "kata-sandi-uji");
+    const base = `http://127.0.0.1:${server.port}`;
+    const cookie = await loginCookie(base, "kata-sandi-uji");
+    const client = await connectClient(server.port, cookie);
+    try {
+      await startSession(client);
+      const searchPromise = upstream.call("search_workspace", {
+        query: "jadwal",
+      });
+      const searchMsg = await client.waitFor(
+        (m) =>
+          m.type === "action" &&
+          (m.action as Record<string, unknown>).action === "search_workspace",
+        "action search",
+      );
+      const searchAction = searchMsg.action as Record<string, unknown>;
+      client.send({
+        type: "action.result",
+        requestId: searchAction.requestId,
+        ok: true,
+        summary: "1 hasil ditemukan",
+        data: { hits: [{ kind: "thread", id: "t1", title: "Jadwal" }] },
+      });
+      const searchResult = await searchPromise;
+      expect(searchResult.status).toBe("selesai");
+      expect(
+        (searchResult.data as { hits: unknown[] }).hits.length,
+      ).toBe(1);
+
+      const taskPromise = upstream.call("create_task", {
+        title: "Belanja",
+        steps: ["Buat daftar", "Pergi ke pasar"],
+      });
+      const taskMsg = await client.waitFor(
+        (m) =>
+          m.type === "action" &&
+          (m.action as Record<string, unknown>).action === "create_task",
+        "action create_task",
+      );
+      const taskAction = taskMsg.action as Record<string, unknown>;
+      expect((taskAction.params as Record<string, unknown>).steps).toEqual([
+        "Buat daftar",
+        "Pergi ke pasar",
+      ]);
+      client.send({
+        type: "action.result",
+        requestId: taskAction.requestId,
+        ok: true,
+        summary: "Tugas 'Belanja' dibuat",
+        entityId: "task-1",
+      });
+      const taskResult = await taskPromise;
+      expect(taskResult.status).toBe("selesai");
+      expect(taskResult.entityId).toBe("task-1");
     } finally {
       client.close();
     }

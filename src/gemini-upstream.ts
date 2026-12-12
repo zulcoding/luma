@@ -55,9 +55,16 @@ export const TOOL_SYSTEM_INSTRUCTION =
   "kamu akan diberi tahu saat selesai untuk melaporkannya. Jika " +
   "pengguna meminta thread/percakapan baru, panggil create_thread. " +
   "Jika pengguna meminta mengganti nama thread ini, panggil " +
-  "rename_thread. Jangan panggil alat untuk pertanyaan biasa yang " +
-  "bisa kamu jawab langsung. Jangan mengarang hasil tugas sebelum " +
-  "agen selesai.";
+  "rename_thread. Jika pengguna meminta menyematkan/melepas sematan " +
+  "thread, panggil pin_thread/unpin_thread. Jika pengguna meminta " +
+  "menghapus thread, panggil delete_thread lalu beri tahu bahwa " +
+  "kartu konfirmasi muncul di layar dan kamu menunggu keputusan " +
+  "pengguna; jangan mengklaim terhapus sebelum hasil alat kembali. " +
+  "Jika pengguna meminta mencari di workspace/percakapan, panggil " +
+  "search_workspace. Jika pengguna meminta dibuatkan tugas/catatan " +
+  "tugas sederhana, panggil create_task. Jangan panggil alat untuk " +
+  "pertanyaan biasa yang bisa kamu jawab langsung. Jangan " +
+  "mengarang hasil tugas sebelum agen selesai.";
 
 /** Function declarations declared in Live setup (voice task execution). */
 export const LUMA_LIVE_TOOLS = [
@@ -106,6 +113,84 @@ export const LUMA_LIVE_TOOLS = [
             title: {
               type: "STRING",
               description: "Judul baru untuk thread aktif.",
+            },
+          },
+          required: ["title"],
+        },
+      },
+      {
+        name: "pin_thread",
+        description:
+          "Sematkan thread percakapan agar selalu di atas. Tanpa threadName berarti thread aktif.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            threadName: {
+              type: "STRING",
+              description: "Judul thread yang disematkan (opsional).",
+            },
+          },
+        },
+      },
+      {
+        name: "unpin_thread",
+        description:
+          "Lepas sematan thread percakapan. Tanpa threadName berarti thread aktif.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            threadName: {
+              type: "STRING",
+              description: "Judul thread yang dilepas sematannya (opsional).",
+            },
+          },
+        },
+      },
+      {
+        name: "delete_thread",
+        description:
+          "Hapus thread percakapan. DESTRUKTIF: aplikasi menampilkan kartu konfirmasi di layar; pengguna harus menyetujui sebelum terhapus.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            threadName: {
+              type: "STRING",
+              description:
+                "Judul thread yang dihapus; kosongkan untuk thread aktif.",
+            },
+          },
+        },
+      },
+      {
+        name: "search_workspace",
+        description:
+          "Cari thread, dokumen Studio, dan tugas di workspace Luma berdasarkan kata kunci.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            query: {
+              type: "STRING",
+              description: "Kata kunci pencarian.",
+            },
+          },
+          required: ["query"],
+        },
+      },
+      {
+        name: "create_task",
+        description:
+          "Buat tugas di tab Tugas dengan langkah-langkahnya (tanpa menjalankan agen).",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            title: {
+              type: "STRING",
+              description: "Judul tugas.",
+            },
+            steps: {
+              type: "ARRAY",
+              description: "Judul langkah-langkah tugas (opsional).",
+              items: { type: "STRING" },
             },
           },
           required: ["title"],

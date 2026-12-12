@@ -199,7 +199,11 @@ export const LUMA_AUDIO_SAMPLE_RATE = 24000;
  *   {"type":"session.stop"}
  *   {"type":"ping"}
  *   {"type":"action.result","requestId":"...","ok":true,"summary":"..."}
- *     (result of a server-forwarded voice action, actor="voice")
+ *     (result of a server-forwarded voice action, actor="voice";
+ *     read actions may carry data, e.g. search hits)
+ *   {"type":"action.pending","requestId":"...","summary":"..."}
+ *     (destructive voice action is showing its confirm card; the
+ *     server extends the tool-result deadline while user decides)
  *
  * Client -> server audio: binary frames of raw PCM16, 16 kHz, mono,
  * little-endian (microphone). Audio sent before session.start is
@@ -241,7 +245,9 @@ export type ClientMessage =
       summary?: string;
       entityId?: string;
       reason?: string;
-    };
+      data?: unknown;
+    }
+  | { type: "action.pending"; requestId: string; summary?: string };
 
 export class ProtocolError extends Error {
   readonly code: string;
@@ -302,6 +308,20 @@ export function parseClientMessage(raw: string): ClientMessage {
         summary: typeof msg.summary === "string" ? msg.summary : undefined,
         entityId: typeof msg.entityId === "string" ? msg.entityId : undefined,
         reason: typeof msg.reason === "string" ? msg.reason : undefined,
+        data: msg.data,
+      };
+    }
+    case "action.pending": {
+      if (typeof msg.requestId !== "string" || msg.requestId.length === 0) {
+        throw new ProtocolError(
+          "pesan_tidak_valid",
+          "Aksi pending tanpa requestId.",
+        );
+      }
+      return {
+        type: "action.pending",
+        requestId: msg.requestId,
+        summary: typeof msg.summary === "string" ? msg.summary : undefined,
       };
     }
     default:

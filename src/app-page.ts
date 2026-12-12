@@ -13,7 +13,14 @@
  * (Gemini Live upstream) with automatic fallback to simulated
  * transcription when the mic or relay is unavailable. No API key or
  * credential of any kind exists in this file.
+ *
+ * Step 3: the pure luma-action executor (src/action-core.ts) is
+ * embedded verbatim into the client script; this file owns the
+ * confirm card (destructive), undo toast (non-destructive),
+ * persistence and rendering around it.
  */
+
+import { ACTION_CORE_JS } from "./action-core.ts";
 
 export const APP_PAGE_HTML = `<!doctype html>
 <html lang="id" data-theme="dark">
@@ -28,11 +35,13 @@ export const APP_PAGE_HTML = `<!doctype html>
   --bg:#212121;--sidebar:#171717;--panel:#262626;--panel2:#2a2a2a;--bubble:#2f2f2f;
   --text:#f5f5f5;--muted:#a3a3a3;--border:#3a3a3a;--accent:#f5f5f5;--on-accent:#171717;
   --hover:#2f2f2f;--mark:#525252;--danger:#f04438;--shadow:0 12px 40px rgba(0,0,0,.5);
+  --icon:#d4d4d4;--icon-bg:#2f2f2f;
 }
 html[data-theme="light"]{
   --bg:#ffffff;--sidebar:#f9f9f9;--panel:#f4f4f4;--panel2:#ececec;--bubble:#f4f4f4;
   --text:#171717;--muted:#6b6b6b;--border:#e3e3e3;--accent:#171717;--on-accent:#ffffff;
   --hover:#ececec;--mark:#d4d4d4;--shadow:0 12px 40px rgba(0,0,0,.16);
+  --icon:#404040;--icon-bg:#ececec;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 svg{width:18px;height:18px;flex:none}
@@ -66,9 +75,16 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 .row-actions{display:none;gap:2px;flex:none}
 .sb-item:hover .row-actions,.thread-row:hover .row-actions{display:flex}
 @media (hover:none){.row-actions{display:flex}}
-.icon-btn{width:26px;height:26px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted);flex:none}
+.icon-btn{width:30px;height:30px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted);flex:none}
 .icon-btn:hover{background:var(--hover);color:var(--text)}
-.icon-btn svg{width:15px;height:15px}
+.icon-btn:focus-visible{outline:2px solid var(--muted);outline-offset:1px}
+.icon-btn svg{width:16px;height:16px}
+/* Thread/space/group row actions: higher contrast + 30px hit target
+   (Gemini visual note); title truncates via .grow min-width:0, so
+   the wider action strip never breaks the row width. */
+.row-actions .icon-btn{color:var(--icon);background:var(--icon-bg)}
+.row-actions .icon-btn:hover{color:var(--text);background:var(--hover)}
+.row-actions .icon-btn svg{width:17px;height:17px;stroke-width:2.2}
 #sidebar.mini .sb-scroll,#sidebar.mini .sb-title{display:none}
 .search-box{display:flex;align-items:center;gap:7px;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:7px 10px;margin:2px 2px 4px}
 .search-box svg{width:15px;height:15px;color:var(--muted);flex:none}
@@ -247,7 +263,12 @@ html[data-theme="light"] #orb{background:#171717;color:#f6f6f6;border-color:#171
 #modal p{font-size:14px;color:var(--muted);line-height:1.55;margin-bottom:14px}
 #modal .row{display:flex;gap:9px;justify-content:flex-end;margin-top:16px}
 #modal input,#modal select{width:100%;margin-bottom:10px}
-#toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%) translateY(16px);background:var(--accent);color:var(--on-accent);border-radius:999px;padding:10px 19px;font-size:14px;font-weight:500;z-index:110;opacity:0;pointer-events:none;transition:all .22s;max-width:92vw;text-align:center}
+#toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%) translateY(16px);background:var(--accent);color:var(--on-accent);border-radius:999px;padding:10px 19px;font-size:14px;font-weight:500;z-index:110;opacity:0;pointer-events:none;transition:all .22s;max-width:92vw;text-align:center;display:flex;align-items:center;gap:12px}
+#toast.show{opacity:1;transform:translateX(-50%);pointer-events:auto}
+#toast .toast-action{font-weight:700;text-decoration:underline;text-underline-offset:3px;padding:2px 4px;flex:none}
+#modal .impact{border:1px solid var(--border);border-radius:12px;padding:11px 14px;margin-bottom:6px;background:var(--panel)}
+#modal .impact li{font-size:13.5px;color:var(--muted);line-height:1.6;margin-left:16px}
+#modal .btn.danger{background:var(--danger);border-color:var(--danger);color:#fff;font-weight:600}
 #login-gate{position:fixed;inset:0;background:var(--bg);z-index:200;display:none;align-items:center;justify-content:center;padding:20px}
 #login-gate.show{display:flex}
 .login-card{width:min(360px,100%);background:var(--panel);border:1px solid var(--border);border-radius:18px;padding:28px;box-shadow:var(--shadow)}
@@ -257,7 +278,6 @@ html[data-theme="light"] #orb{background:#171717;color:#f6f6f6;border-color:#171
 .login-card input{width:100%;margin-bottom:12px}
 .login-card button{width:100%;background:var(--accent);color:var(--on-accent);border-radius:10px;padding:11px;font-weight:600}
 .login-err{color:var(--danger);font-size:13px;min-height:18px;margin-bottom:8px}
-#toast.show{opacity:1;transform:translateX(-50%)}
 .settings-row{display:flex;align-items:center;justify-content:space-between;gap:14px;border:1px solid var(--border);background:var(--panel);border-radius:15px;padding:15px 17px;margin-bottom:11px}
 .settings-row .desc{font-size:13px;color:var(--muted);margin-top:2px;line-height:1.5}
 @media (max-width:767px){
@@ -385,7 +405,20 @@ function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"
 function uid(p){return (p||"id")+"-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,8);}
 function fmtClock(sec){sec=Math.max(0,Math.floor(sec));var m=Math.floor(sec/60),s=sec%60;return (m<10?"0":"")+m+":"+(s<10?"0":"")+s;}
 function fmtTime(ts){var d=new Date(ts);return (d.getHours()<10?"0":"")+d.getHours()+":"+(d.getMinutes()<10?"0":"")+d.getMinutes();}
-function toast(msg){var t=$("#toast");t.textContent=msg;t.classList.add("show");clearTimeout(t._h);t._h=setTimeout(function(){t.classList.remove("show");},2600);}
+function toast(msg,opts){
+  var t=$("#toast");
+  t.innerHTML="";
+  var span=document.createElement("span");span.textContent=msg;t.appendChild(span);
+  if(opts&&opts.actionLabel&&opts.onAction){
+    var b=document.createElement("button");
+    b.className="toast-action";b.textContent=opts.actionLabel;
+    b.onclick=function(){t.classList.remove("show");opts.onAction();};
+    t.appendChild(b);
+  }
+  t.classList.add("show");clearTimeout(t._h);
+  t._h=setTimeout(function(){t.classList.remove("show");},
+    (opts&&opts.duration)||2600);
+}
 function copyText(text,msg){
   function done(){toast(msg||"Disalin");}
   if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(done,function(){fallback();});}
@@ -398,6 +431,7 @@ function highlight(text,q){
   return esc(text.slice(0,i))+"<mark>"+esc(text.slice(i,i+q.length))+"</mark>"+esc(text.slice(i+q.length));
 }
 /* ================= seed + state ================= */
+${ACTION_CORE_JS}
 var LS_KEY="luma_state_v1";
 function seedState(){
   var now=Date.now();
@@ -507,7 +541,7 @@ function seedState(){
 }
 function normalizeState(raw){
   var seed=seedState();
-  if(!raw||typeof raw!=="object")return seed;
+  if(!raw||typeof raw!=="object")return lumaActEnsureRevs(seed);
   function arr(v,f){return Array.isArray(v)&&v.length?v:f;}
   var s={
     spaces:arr(raw.spaces,seed.spaces),
@@ -519,7 +553,8 @@ function normalizeState(raw){
       decks:Array.isArray(raw.studio.decks)?raw.studio.decks:seed.studio.decks,
       visuals:Array.isArray(raw.studio.visuals)?raw.studio.visuals:seed.studio.visuals
     }:seed.studio,
-    prefs:Object.assign({},seed.prefs,(raw.prefs&&typeof raw.prefs==="object")?raw.prefs:{})
+    prefs:Object.assign({},seed.prefs,(raw.prefs&&typeof raw.prefs==="object")?raw.prefs:{}),
+    actionLedger:Array.isArray(raw.actionLedger)?raw.actionLedger.slice(-200):[]
   };
   var validStatus={menunggu:1,berjalan:1,selesai:1,gagal:1,dihentikan:1};
   s.threads.forEach(function(t){
@@ -548,11 +583,11 @@ function normalizeState(raw){
   if(["chat","riwayat","tugas","pengaturan"].indexOf(s.prefs.view)<0)s.prefs.view="chat";
   if(["expanded","mini","hidden"].indexOf(s.prefs.sidebar)<0)s.prefs.sidebar="expanded";
   if(s.prefs.theme!=="light")s.prefs.theme="dark";
-  return s;
+  return lumaActEnsureRevs(s);
 }
 var state;
 try{state=normalizeState(JSON.parse(localStorage.getItem(LS_KEY)||"null"));}
-catch(e){state=seedState();}
+catch(e){state=lumaActEnsureRevs(seedState());}
 var temporaryThread=null; /* never persisted */
 function save(){
   try{localStorage.setItem(LS_KEY,JSON.stringify(state));}catch(e){}
@@ -716,7 +751,7 @@ function renderSidebar(){
   sb.querySelectorAll("[data-space-rename]").forEach(function(b){
     b.onclick=function(e){e.stopPropagation();
       var s=state.spaces.filter(function(x){return x.id===b.dataset.spaceRename;})[0];
-      promptModal("Ubah nama space","Nama space",s.name,"Simpan",function(name){s.name=name;save();render();});
+      promptModal("Ubah nama space","Nama space",s.name,"Simpan",function(name){s.name=name;lumaActTouch(s,["name"]);save();render();});
     };
   });
   sb.querySelectorAll("[data-space-delete]").forEach(function(b){
@@ -738,7 +773,7 @@ function renderSidebar(){
   sb.querySelectorAll("[data-group-rename]").forEach(function(b){
     b.onclick=function(){
       var g=state.groups.filter(function(x){return x.id===b.dataset.groupRename;})[0];
-      promptModal("Ubah nama grup","Nama grup",g.name,"Simpan",function(name){g.name=name;save();render();});
+      promptModal("Ubah nama grup","Nama grup",g.name,"Simpan",function(name){g.name=name;lumaActTouch(g,["name"]);save();render();});
     };
   });
   sb.querySelectorAll("[data-group-delete]").forEach(function(b){
@@ -764,9 +799,9 @@ function wireRowActions(root){
       e.stopPropagation();
       var t=threadById(b.dataset.id);if(!t)return;
       var act=b.dataset.act;
-      if(act==="pin"){t.pinned=!t.pinned;save();render();toast(t.pinned?"Percakapan disematkan":"Sematan dilepas");}
+      if(act==="pin"){t.pinned=!t.pinned;lumaActTouch(t,["pinned"]);save();render();toast(t.pinned?"Percakapan disematkan":"Sematan dilepas");}
       else if(act==="rename"){
-        promptModal("Ubah nama percakapan","Judul",t.title,"Simpan",function(name){t.title=name;save();render();});
+        promptModal("Ubah nama percakapan","Judul",t.title,"Simpan",function(name){t.title=name;lumaActTouch(t,["title"]);save();render();});
       }
       else if(act==="delete"){
         confirmModal("Hapus percakapan '"+t.title+"'?",
@@ -815,6 +850,7 @@ function moveThreadModal(t){
       t.groupId=$("#mv-group").value||null;
     }
     state.prefs.activeSpaceId=sid;
+    lumaActTouch(t,["spaceId","groupId"]);
     closeModal();save();render();toast("Percakapan dipindahkan");
   };
 }
@@ -1331,33 +1367,49 @@ function replyWithPlan(thread,prompt){
   runSubtasks(msg,task,function(){
     var finish=function(){
       var text=brainText||(plan.reply+"\\n\\n(Brain belum terhubung — jawaban simulasi.)");
-      /* Brain actions: luma-action block */
+      /* Brain actions: luma-action block (full Step 3 set via the
+         shared executor; destructive shows the confirm card). */
       var am=text.match(/\x60\x60\x60luma-action\s*(\{[\s\S]*?\})\s*\x60\x60\x60/);
       if(am){
         text=text.replace(am[0],"").trim();
-        try{
-          var act=JSON.parse(am[1]);
-          if(act.action==="spawn_agent"){
-            spawnAgent(thread,msg,task,act,text);
-            return;
+        var act=null;
+        try{act=JSON.parse(am[1]);}catch(e){act=null;}
+        if(act&&act.action==="spawn_agent"){
+          spawnAgent(thread,msg,task,act,text);
+          return;
+        }
+        if(act&&act.action){
+          act.actor="glm";
+          if(!act.params||typeof act.params!=="object"){
+            act.params={};
+            Object.keys(act).forEach(function(k){
+              if(["action","requestId","actor","baseRevision"].indexOf(k)<0)
+                act.params[k]=act[k];
+            });
           }
-          if(act.action==="create_thread"){
-            var nt=newThread();
-            if(act.title)nt.title=String(act.title).slice(0,80);
-            nt.messages.push({id:uid("m"),role:"luma",ts:Date.now(),
-              text:text||("Thread '"+nt.title+"' dibuat. Mau bahas apa di sini?")});
-            nt.updatedAt=Date.now();
-            msg.text="Thread baru '"+nt.title+"' sudah saya buat dan dibuka.";
-            generating=null;save();render();updateComposerButtons();scrollChatBottom();
-            toast("Thread '"+nt.title+"' dibuat");
-            return;
-          }
-          if(act.action==="rename_thread"&&act.title){
-            thread.title=String(act.title).slice(0,80);
-            thread.updatedAt=Date.now();
-            toast("Nama thread diubah jadi '"+thread.title+"'");
-          }
-        }catch(e){}
+          /* Brain prose becomes the new thread's first message. */
+          if(act.action==="create_thread"&&!act.params.firstMessage&&text)
+            act.params.firstMessage=text;
+          if((act.action==="rename_thread"||act.action==="pin_thread"||
+              act.action==="unpin_thread"||act.action==="delete_thread"||
+              act.action==="move_thread")&&
+             !act.params.threadId&&!act.params.threadName)
+            act.params.threadId=thread.id;
+          msg.text=text||"Baik, saya jalankan.";
+          save();render();scrollChatBottom();
+          executeWorkspaceAction(act).then(function(result){
+            if(act.action==="create_thread"&&result.ok){
+              msg.text=result.summary;
+            }else if(result.summary&&
+                     msg.text.indexOf(result.summary)<0){
+              msg.text=(msg.text?msg.text+"\\n\\n":"")+
+                (result.ok?"✓ ":"")+result.summary;
+            }
+            generating=null;save();render();updateComposerButtons();
+            scrollChatBottom();
+          });
+          return;
+        }
       }
       msg.text=text;
       generating=null;save();render();updateComposerButtons();scrollChatBottom();
@@ -1379,7 +1431,7 @@ function handleCommand(thread,text){
   }
   var rn=trimmed.match(/^ganti nama thread\s*:\s*(.+)$/i);
   if(rn){
-    thread.title=rn[1].trim().slice(0,80);
+    thread.title=rn[1].trim().slice(0,80);lumaActTouch(thread,["title"]);
     thread.updatedAt=Date.now();
     thread.messages.push({id:uid("m"),role:"luma",ts:Date.now(),
       text:"Nama thread diubah jadi '"+thread.title+"'."});
@@ -1739,7 +1791,7 @@ function renderStudio(){
   });
   if(!item)return;
   $("#st-title").addEventListener("change",function(e){
-    item.title=e.target.value.trim()||item.title;save();renderStudio();renderView();
+    item.title=e.target.value.trim()||item.title;lumaActTouch(item,["title"]);save();renderStudio();renderView();
   });
   root.querySelectorAll("[data-sec-heading]").forEach(function(inp){
     inp.addEventListener("change",function(){item.sections[Number(inp.dataset.secHeading)].heading=inp.value;save();});
@@ -2222,49 +2274,155 @@ function wireLogin(){
 }
 function workspaceSnapshot(){
   return{
-    spaces:state.spaces.map(function(s){return{id:s.id,name:s.name};}),
-    groups:state.groups.map(function(g){return{id:g.id,name:g.name,spaceId:g.spaceId};}),
+    spaces:state.spaces.map(function(s){return{id:s.id,name:s.name,rev:s.rev||0};}),
+    groups:state.groups.map(function(g){return{id:g.id,name:g.name,spaceId:g.spaceId,rev:g.rev||0};}),
     threads:state.threads.map(function(t){return{id:t.id,title:t.title,spaceId:t.spaceId,
       groupId:t.groupId||null,pinned:!!t.pinned,rev:t.rev||0,updatedAt:t.updatedAt,
       messageCount:t.messages.length};}),
     activeTasks:state.tasks.slice(0,10).map(function(t){return{id:t.id,title:t.title,
-      statusSummary:t.steps.map(function(s){return s.status;}).join(",")};}),
-    studio:state.studio.docs.map(function(d){return{id:d.id,kind:"doc",title:d.title};})
-      .concat(state.studio.decks.map(function(d){return{id:d.id,kind:"slides",title:d.title};}))
-      .concat(state.studio.visuals.map(function(d){return{id:d.id,kind:"visual",title:d.title};})),
+      rev:t.rev||0,statusSummary:t.steps.map(function(s){return s.status;}).join(",")};}),
+    studio:state.studio.docs.map(function(d){return{id:d.id,kind:"doc",title:d.title,rev:d.rev||0};})
+      .concat(state.studio.decks.map(function(d){return{id:d.id,kind:"slides",title:d.title,rev:d.rev||0};}))
+      .concat(state.studio.visuals.map(function(d){return{id:d.id,kind:"visual",title:d.title,rev:d.rev||0};})),
     activeThreadId:state.prefs.activeThreadId
   };
 }
-function executeWorkspaceAction(act){
-  var p=act.params||{};
-  var result={requestId:act.requestId,ok:false,summary:"",reason:"tidak_didukung"};
-  if(act.action==="search_workspace"){
-    var q=String(p.query||"").toLowerCase();
-    var hits=state.threads.filter(function(t){
-      return t.title.toLowerCase().indexOf(q)>=0||t.messages.some(function(m){
-        return m.text&&m.text.toLowerCase().indexOf(q)>=0;});
-    }).slice(0,10).map(function(t){return{id:t.id,title:t.title};});
-    result={requestId:act.requestId,ok:true,summary:hits.length+" thread ditemukan",data:{hits:hits}};
-  }else if(act.action==="create_thread"){
-    var nt=newThread();
-    if(p.title)nt.title=String(p.title).slice(0,80);
-    result={requestId:act.requestId,ok:true,entityId:nt.id,summary:"Thread '"+nt.title+"' dibuat"};
-    save();render();
-  }else if(act.action==="rename_thread"&&p.title){
-    var th=p.threadId?state.threads.filter(function(t){return t.id===p.threadId;})[0]:activeThread();
-    if(th){th.title=String(p.title).slice(0,80);th.updatedAt=Date.now();
-      result={requestId:act.requestId,ok:true,entityId:th.id,summary:"Nama thread diubah jadi '"+th.title+"'"};
-      save();render();}
-    else result.reason="not_found";
-  }else if(act.action==="delete_thread"||act.action==="delete_space"||act.action==="delete_group"){
-    result={requestId:act.requestId,ok:false,summary:"Aksi destruktif butuh konfirmasi pengguna",reason:"denied"};
+/* ----- Step 3 workspace actions: confirm card + undo toast -----
+   Pure executor lives in action-core (embedded above); this wrapper
+   owns envelope normalization, the destructive confirm card, the
+   non-destructive undo toast, persistence and rendering. Returns a
+   Promise of the structured result for brain/Pi/voice callers. */
+var confirmQueue=[];
+var confirmOpen=false;
+function confirmActionCard(title,impact,actorLabel){
+  return new Promise(function(resolve){
+    confirmQueue.push({title:title,impact:impact,actorLabel:actorLabel,resolve:resolve});
+    pumpConfirmQueue();
+  });
+}
+function pumpConfirmQueue(){
+  if(confirmOpen||!confirmQueue.length)return;
+  confirmOpen=true;
+  var job=confirmQueue.shift();
+  var items=(job.impact||[]).map(function(line){
+    return "<li>"+esc(line)+"</li>";}).join("");
+  openModal("<h3>"+esc(job.title||"Konfirmasi aksi")+"</h3>"+
+    "<p>"+esc(job.actorLabel||"Luma")+" meminta aksi yang tidak bisa "+
+    "diurungkan. Periksa dampaknya:</p>"+
+    "<div class='impact'><ul>"+items+"</ul></div>"+
+    "<div class='row'><button class='btn' id='confirm-cancel'>Batal</button>"+
+    "<button class='btn danger' id='confirm-ok'>Ya, lanjutkan</button></div>");
+  function done(value){
+    closeModal();confirmOpen=false;job.resolve(value);pumpConfirmQueue();
   }
-  return result;
+  $("#confirm-cancel").onclick=function(){done(false);};
+  $("#confirm-ok").onclick=function(){done(true);};
+}
+function actorLabel(actor){
+  return actor==="voice"?"Luma (suara)":actor==="pi"?"Agen Pi":
+    actor==="glm"?"Luma":"Luma";
+}
+function normalizeActionEnvelope(act){
+  act=act||{};
+  var params=act.params;
+  if(!params||typeof params!=="object"){
+    params={};
+    Object.keys(act).forEach(function(k){
+      if(["action","requestId","actor","baseRevision"].indexOf(k)<0)
+        params[k]=act[k];
+    });
+  }
+  return{action:act.action,requestId:act.requestId||uid("req"),
+    actor:act.actor||"user",params:params,baseRevision:act.baseRevision};
+}
+/* Temporary Chat is never in persisted state; rename/reply/read on
+   it are handled here so voice rename of a temporary call thread
+   keeps working without leaking it into the snapshot/ledger state. */
+function temporaryThreadAction(act){
+  var p=act.params;
+  if(!temporaryThread)return null;
+  var targetsTemp=p.threadId===temporaryThread.id||
+    (!p.threadId&&!p.threadName&&
+     state.prefs.activeThreadId===temporaryThread.id);
+  if(!targetsTemp)return null;
+  var th=temporaryThread;
+  if(act.action==="rename_thread"&&p.title){
+    th.title=String(p.title).slice(0,80);th.updatedAt=Date.now();
+    save();render();
+    return{requestId:act.requestId,ok:true,entityId:th.id,
+      summary:"Nama thread diubah jadi '"+th.title+"'."};
+  }
+  if(act.action==="reply_thread"&&p.text){
+    th.messages.push({id:uid("m"),role:"luma",ts:Date.now(),
+      text:String(p.text).slice(0,4000)});
+    th.updatedAt=Date.now();render();
+    return{requestId:act.requestId,ok:true,entityId:th.id,
+      summary:"Balasan ditambahkan ke chat sementara."};
+  }
+  if(act.action==="summarize_thread"){
+    return{requestId:act.requestId,ok:true,entityId:th.id,
+      summary:"Chat sementara '"+th.title+"': "+th.messages.length+" entri.",
+      data:{messageCount:th.messages.length}};
+  }
+  if(act.action==="read_transcript"){
+    var turns=[];
+    th.messages.filter(function(m){return m.transcript;}).forEach(function(m){
+      (m.transcript.turns||[]).forEach(function(t){
+        turns.push({speaker:t.speaker,text:t.text,atSec:t.atSec});});});
+    if(!turns.length)
+      return{requestId:act.requestId,ok:false,reason:"not_found",
+        summary:"Chat sementara belum punya transkrip panggilan."};
+    return{requestId:act.requestId,ok:true,entityId:th.id,
+      summary:turns.length+" giliran transkrip chat sementara.",
+      data:{turns:turns.slice(-60)}};
+  }
+  return null;
+}
+function executeWorkspaceAction(rawAct,opts){
+  opts=opts||{};
+  var act=normalizeActionEnvelope(rawAct);
+  var tempResult=temporaryThreadAction(act);
+  if(tempResult)return Promise.resolve(tempResult);
+  var tierInfo=lumaActTier(state,act);
+  function run(confirmed){
+    var out=lumaActExecute(state,act,
+      {now:Date.now(),uid:uid,confirmed:confirmed});
+    save();render();
+    if(out.result.ok&&out.undo&&out.tier==="write"&&!opts.noUndo){
+      var snap=out.undo;
+      toast(out.result.summary,{actionLabel:"Urungkan",duration:8000,
+        onAction:function(){
+          lumaActRestore(state,snap);save();render();
+          toast("Perubahan diurungkan");
+        }});
+    }else if(opts.toast){
+      toast(out.result.summary);
+    }
+    return out.result;
+  }
+  if(tierInfo.tier==="destructive"){
+    if(opts.onPending)opts.onPending(tierInfo);
+    return confirmActionCard(tierInfo.title,tierInfo.impact,
+      actorLabel(act.actor)).then(function(confirmed){
+      if(!confirmed){
+        var denied={requestId:act.requestId,ok:false,reason:"denied",
+          summary:"Aksi dibatalkan pengguna."};
+        lumaActRecord(state,denied);save();
+        toast("Aksi dibatalkan");
+        return denied;
+      }
+      return run(true);
+    });
+  }
+  return Promise.resolve(run(false));
 }
 function executePiAction(agentId,act){
-  var result=executeWorkspaceAction(act);
-  fetch("/api/agent/"+agentId+"/action-result",{method:"POST",
-    headers:{"content-type":"application/json"},body:JSON.stringify(result)}).catch(function(){});
+  act=act||{};act.actor="pi";
+  executeWorkspaceAction(act).then(function(result){
+    fetch("/api/agent/"+agentId+"/action-result",{method:"POST",
+      headers:{"content-type":"application/json"},
+      body:JSON.stringify(result)}).catch(function(){});
+  });
 }
 /* ----- voice task execution (Gemini Live function calling) ----- */
 var voiceAgents={}; /* agentId -> {msgId,threadId,taskId,poll} */
@@ -2340,17 +2498,33 @@ function handleVoiceAgentDone(m){
 function handleVoiceAction(ws,act){
   if(!act||!act.requestId)return;
   act.params=act.params||{};
-  /* Rename targets the call thread, not whatever is on screen. */
-  if(act.action==="rename_thread"&&!act.params.threadId&&call.threadId)
+  act.actor="voice";
+  /* Thread actions without an explicit target mean the call thread,
+     not whatever happens to be on screen. */
+  var threadScoped={rename_thread:1,pin_thread:1,unpin_thread:1,
+    delete_thread:1,move_thread:1,summarize_thread:1,read_transcript:1};
+  if(threadScoped[act.action]&&!act.params.threadId&&
+     !act.params.threadName&&call.threadId)
     act.params.threadId=call.threadId;
-  var result=executeWorkspaceAction(act);
-  if(result.ok)toast(result.summary);
-  try{
-    if(ws.readyState===WebSocket.OPEN)
-      ws.send(JSON.stringify({type:"action.result",requestId:result.requestId,
-        ok:result.ok,summary:result.summary,entityId:result.entityId,
-        reason:result.reason}));
-  }catch(e){}
+  function sendWs(payload){
+    try{
+      if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(payload));
+    }catch(e){}
+  }
+  executeWorkspaceAction(act,{
+    /* Destructive voice action: card appears on screen; tell the
+       relay to hold the tool result while the user decides. */
+    onPending:function(){
+      sendWs({type:"action.pending",requestId:act.requestId,
+        summary:"Menunggu konfirmasi pengguna di layar."});
+      toast("Konfirmasi diperlukan di layar");
+    }
+  }).then(function(result){
+    if(result.ok&&!result.duplicate)toast(result.summary);
+    sendWs({type:"action.result",requestId:result.requestId,
+      ok:result.ok,summary:result.summary,entityId:result.entityId,
+      reason:result.reason,data:result.data});
+  });
 }
 function spawnAgent(thread,msg,task,act,introText){
   msg.subtasks=[{id:uid("st"),title:"Agen Pi: "+String(act.task||"tugas").slice(0,60),

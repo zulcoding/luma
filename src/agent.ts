@@ -317,6 +317,9 @@ export class AgentManager {
           "Untuk membaca/mengubah workspace Luma (thread/grup/space/tugas/studio), " +
           "keluarkan blok aksi persis: ```luma-action {\"action\":\"search_workspace\",\"requestId\":\"<unik>\",\"actor\":\"pi\",\"params\":{\"query\":\"...\"}} ``` " +
           "lalu berhenti dan tunggu hasil aksi dikirim sebagai pesan berikutnya. " +
+          "Aksi tersedia: search_workspace{query}, summarize_thread{threadId?|threadName?}, read_transcript{threadId?|threadName?}, create_thread{title,spaceName?,groupName?,firstMessage?}, rename_thread{threadId?|threadName?,title}, pin_thread/unpin_thread{threadId?|threadName?}, move_thread{threadId?|threadName?,groupName?|null,spaceName?}, reply_thread{threadId?|threadName?,text}, create_group{name,spaceName?}, rename_group{groupName,name}, create_space{name}, rename_space{spaceName,name}, create_task{title,steps?}, update_task{taskId?|taskTitle?,stepIndex?,status,progress?}, cancel_task{taskId?|taskTitle?}, create_studio_doc{title,body}, edit_studio_doc{itemId?|itemTitle?,patch:{title?,body?}}, create_studio_item{kind,title,body}, edit_studio_item{kind,itemId?|itemTitle?,patch}. " +
+          "Aksi destruktif delete_thread/delete_space/delete_group (grup berisi) menampilkan kartu konfirmasi ke pengguna dan bisa ditolak (reason denied); gunakan hanya bila tugas memintanya. " +
+          "Sertakan baseRevision dari snapshot bila mengubah entitas yang ada; hasil conflict berarti pengguna mengubahnya duluan, jangan paksa. requestId harus unik per aksi. " +
           "Jawab akhir dalam Bahasa Indonesia, ringkas, sebut file yang dibuat.",
       ];
     }
