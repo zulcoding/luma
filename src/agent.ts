@@ -30,7 +30,8 @@
  * allowlist (verified supported by pinned pi 0.73.1) — NO bash.
  * Host paths are stripped from brief/snapshot before prompting.
  *
- * OS isolation (best-effort, probed once at first spawn):
+ * OS isolation (probed once at first spawn; FAIL-CLOSED by
+ * default, AGENT_REQUIRE_ISOLATION=1):
  *  1. unshare mount+pid namespace when the kernel/container allows
  *     it: only work/ (cwd) and home/ are bind-mounted into a fresh
  *     private tmpfs /tmp, /app + /home + /root are hidden under
@@ -45,9 +46,15 @@
  *  2. Fallback when unshare is unavailable (e.g. Docker default
  *     seccomp / nested-userns restrictions — verified locally that
  *     unprivileged uid_map writes can be denied): root parent
- *     spawns Pi directly as nobody uid/gid with task dirs chowned;
- *     non-root parent (production container user "bun") cannot
- *     setuid, so Pi runs as that user with 0700 private task dirs.
+ *     spawns Pi directly as nobody uid/gid with task dirs chowned
+ *     (that still counts as isolation). Non-root parent
+ *     (production container user "bun") cannot setuid, so the
+ *     only fallback is same-user ("current-user", degraded):
+ *     spawn is REFUSED (fail-closed) unless the operator
+ *     explicitly opts in with LUMA_AGENT_ALLOW_DEGRADED=1 (or
+ *     AGENT_REQUIRE_ISOLATION=0). docker-compose.yml carries that
+ *     opt-in explicitly with a warning; remove it to fail closed
+ *     in production (Pi spawns then fail until unshare works).
  *  Container mitigations always apply: non-root, read-only rootfs,
  *  tmpfs /tmp, cap_drop ALL, no-new-privileges, no host mounts,
  *  env allowlist. RESIDUAL RISK in fallback mode: read/write/edit
@@ -217,6 +224,38 @@ export function buildPiSpawnPlan(input: {
   return { mode: "current-user", command: piBin, args: piArgs };
 }
 
+/**
+ * Fail-closed isolation policy. Namespace modes and the nobody
+ * uid-drop count as isolation; "current-user" (same uid as the
+ * relay, no namespace) is degraded and allowed only on explicit
+ * operator opt-in. Defaults: require isolation, no degraded.
+ */
+export function piIsolationAllowed(
+  mode: PiIsolationMode,
+  opts: { requireIsolation?: boolean; allowDegraded?: boolean } = {},
+): boolean {
+  if (mode !== "current-user") return true;
+  const requireIsolation = opts.requireIsolation ?? true;
+  if (!requireIsolation) return true;
+  return opts.allowDegraded === true;
+}
+
+/** Env parsing for the isolation policy (unit-tested). */
+export function piIsolationPolicyFromEnv(
+  env: Record<string, string | undefined>,
+): { requireIsolation: boolean; allowDegraded: boolean } {
+  return {
+    // Default true; only explicit 0/false/no disables the requirement.
+    requireIsolation: !/^(0|false|no)$/i.test(
+      (env.AGENT_REQUIRE_ISOLATION ?? "").trim(),
+    ),
+    // Default false; only explicit 1/true/yes opts into degraded.
+    allowDegraded: /^(1|true|yes)$/i.test(
+      (env.LUMA_AGENT_ALLOW_DEGRADED ?? "").trim(),
+    ),
+  };
+}
+
 let isolationProbe: { uid: number; mode: "root" | "user" | null } | null =
   null;
 
@@ -331,6 +370,10 @@ export interface AgentManagerOptions {
   maxQueued?: number;
   maxRuntimeMs?: number;
   actionWaitMs?: number;
+  /** Fail-closed Pi OS isolation (default env AGENT_REQUIRE_ISOLATION, true). */
+  requireIsolation?: boolean;
+  /** Explicit degraded same-user opt-in (default env LUMA_AGENT_ALLOW_DEGRADED). */
+  allowDegraded?: boolean;
 }
 
 const LOG_TAIL_CAP = 64 * 1024;
@@ -345,6 +388,8 @@ export class AgentManager {
   readonly #maxQueued: number;
   readonly #maxRuntimeMs: number;
   readonly #actionWaitMs: number;
+  readonly #requireIsolation: boolean;
+  readonly #allowDegraded: boolean;
   readonly #agents = new Map<string, AgentRecord>();
   readonly #queue: string[] = [];
   readonly #spawnKeys = new Map<string, { agentId: string; at: number }>();
@@ -366,6 +411,9 @@ export class AgentManager {
     );
     this.#maxRuntimeMs = options.maxRuntimeMs ?? 600_000;
     this.#actionWaitMs = options.actionWaitMs ?? 60_000;
+    const policy = piIsolationPolicyFromEnv(process.env);
+    this.#requireIsolation = options.requireIsolation ?? policy.requireIsolation;
+    this.#allowDegraded = options.allowDegraded ?? policy.allowDegraded;
   }
 
   /** Agents actually running (berjalan). Queued agents are separate. */
@@ -718,6 +766,30 @@ export class AgentManager {
         currentUid,
         unshareMode: probePiIsolation(currentUid),
       });
+      if (
+        !piIsolationAllowed(plan.mode, {
+          requireIsolation: this.#requireIsolation,
+          allowDegraded: this.#allowDegraded,
+        })
+      ) {
+        // Fail-closed: no namespace, no nobody-drop, no explicit
+        // operator opt-in — refuse instead of running Pi as the
+        // relay user. #pumpQueue turns this into status gagal.
+        throw new Error(
+          "isolasi_os_tidak_tersedia: namespace unshare tidak " +
+            "tersedia dan proses non-root tidak bisa drop ke nobody; " +
+            "spawn Pi ditolak (fail-closed). Atur " +
+            "LUMA_AGENT_ALLOW_DEGRADED=1 hanya bila operator sadar " +
+            "menerima mode degradasi same-user.",
+        );
+      }
+      if (plan.mode === "current-user") {
+        this.#log(
+          `[agent] PERINGATAN: Pi berjalan DEGRADED same-user ` +
+            `(tanpa namespace/nobody-drop) task=${a.task} — ` +
+            `opt-in operator LUMA_AGENT_ALLOW_DEGRADED/AGENT_REQUIRE_ISOLATION=0`,
+        );
+      }
       if (currentUid === 0) {
         // Pi runs as nobody (uid-drop or inside unshare-root):
         // hand it the private task tree, nothing else.

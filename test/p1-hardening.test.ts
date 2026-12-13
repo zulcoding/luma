@@ -59,7 +59,7 @@ describe("P1-01 auth fail-closed", () => {
   });
 
   test("explicit gateDisabled opens (dev only), healthz says disabled", async () => {
-    const server = start({ gateDisabled: true });
+    const server = start({ gateDisabled: true, nodeEnv: "test" });
     const base = `http://127.0.0.1:${server.port}`;
     const health = await (await fetch(`${base}/healthz`)).json();
     expect(health.gate).toBe("disabled");

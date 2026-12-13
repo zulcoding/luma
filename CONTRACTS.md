@@ -33,8 +33,8 @@ Read actions return data (search hits, summary, transcript).
 - FAIL-CLOSED (P1-01): missing `LUMA_ACCESS_PASSWORD` denies all
   guarded routes (healthz gate:"not_configured", login 503, startup
   warning). `LUMA_GATE_DISABLED=1` opens the gate (healthz
-  gate:"disabled") ONLY on a loopback bind or with
-  NODE_ENV=development/test; on a public/production bind it is
+  gate:"disabled") ONLY on a loopback bind AND with
+  NODE_ENV=development/test (both required); otherwise it is
   ignored with a startup warning and the gate stays fail-closed.
 
 ## 2. /api/agent (Step 2)
@@ -84,8 +84,13 @@ start automatically when a slot frees; Stop works for queued too.
   mount setup, caps dropped before Pi). Network namespace is NOT
   unshared (Pi needs 9Router). Fallback when unshare is denied
   (Docker seccomp / nested userns): root parent spawns Pi as
-  nobody uid/gid; non-root container user runs Pi as itself with
-  0700 private task dirs. RESIDUAL RISK in fallback: file tools
+  nobody uid/gid (still isolation). Non-root container user
+  cannot setuid, so same-user mode is DEGRADED and FAIL-CLOSED
+  by default (AGENT_REQUIRE_ISOLATION=1): spawn refused with
+  isolasi_os_tidak_tersedia unless operator explicitly opts in
+  via LUMA_AGENT_ALLOW_DEGRADED=1 (docker-compose.yml carries
+  that opt-in with a warning; remove it to fail closed in
+  production). RESIDUAL RISK in degraded mode: file tools
   can reach absolute paths readable by the container user.
   Containment is also the container: non-root, read-only rootfs,
   tmpfs, cap_drop ALL, no host mounts. Pi output is untrusted;
@@ -158,8 +163,9 @@ Safety tiers:
   destructive still requires the card. Denied -> result ok=false
   reason="denied".
 - Non-destructive: execute immediately + undo toast (10s) restoring
-  exact before-state snapshot of affected entities, including
-  rev/_fieldRev/updatedAt (full revision restoration). Guarded:
+  before-content of affected entities; rev/_fieldRev advance
+  monotonically beyond before/after/current (undo is a new
+  revision, never a rewind to a recycled rev). Guarded:
   entities edited since are skipped (user value kept), and a
   created entity is never removed while a surviving thread/group/
   prefs still references it — undo never leaves orphan
@@ -279,7 +285,8 @@ different field applies). ID matching + exact/case-insensitive
 unique name fallback, ambiguous -> reason ambiguous.
 Client wrapper: destructive -> confirm card with impact counts
 (queued, modal z-100 above call overlay), non-destructive -> undo
-toast 8 s restoring exact before-state (ledger preserved across
+toast 8 s restoring before-content with monotonic rev advance
+(ledger preserved across
 undo). Brain prompt lists full set; client executes via same
 executor. Voice tools added: pin_thread, unpin_thread,
 delete_thread (confirm card; client sends action.pending, server

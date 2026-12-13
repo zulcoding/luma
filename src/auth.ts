@@ -5,8 +5,8 @@
  *   unset/empty and LUMA_GATE_DISABLED is not exactly "1", every
  *   guarded route is DENIED (healthz gate:"not_configured") and a
  *   startup warning is logged. LUMA_GATE_DISABLED=1 opens the gate
- *   (healthz gate:"disabled") ONLY on a loopback bind or with
- *   NODE_ENV=development/test; on a public/production bind it is
+ *   (healthz gate:"disabled") ONLY on a loopback bind AND with
+ *   NODE_ENV=development/test (both required); otherwise it is
  *   IGNORED with a warning and the gate stays fail-closed, so a
  *   stray env var can never open a deployed instance.
  * - POST /api/login {password}: timingSafeEqual compare, rate limit
@@ -138,9 +138,10 @@ export function isLoopbackHost(host: string | undefined): boolean {
 }
 
 /**
- * Scope check for LUMA_GATE_DISABLED: honored only on loopback bind
- * or NODE_ENV=development/test. Public binds (0.0.0.0, LAN/public IP,
- * hostname) in production ignore it — fail-closed wins.
+ * Scope check for LUMA_GATE_DISABLED: honored only on a loopback
+ * bind AND with NODE_ENV=development/test — both required, so a
+ * loopback production bind (e.g. behind Traefik, HOST=127.0.0.1)
+ * and a public dev bind both ignore it. Fail-closed wins.
  */
 export function gateDisableHonored(opts: {
   host?: string;
@@ -148,7 +149,8 @@ export function gateDisableHonored(opts: {
 }): boolean {
   const env = (opts.nodeEnv ?? "").trim().toLowerCase();
   return (
-    isLoopbackHost(opts.host) || env === "development" || env === "test"
+    isLoopbackHost(opts.host) &&
+    (env === "development" || env === "test")
   );
 }
 
@@ -165,7 +167,7 @@ export function createAuthGate(
   if (disableRequested && !disableHonored) {
     log(
       "[auth] PERINGATAN: LUMA_GATE_DISABLED=1 DIABAIKAN — hanya " +
-        "berlaku pada bind loopback atau NODE_ENV=development/test " +
+        "berlaku pada bind loopback DAN NODE_ENV=development/test " +
         `(host=${opts.host ?? "?"} NODE_ENV=${opts.nodeEnv ?? "?"}). ` +
         "Gerbang tetap FAIL-CLOSED.",
     );

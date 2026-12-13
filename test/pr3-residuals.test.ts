@@ -1,15 +1,18 @@
 /**
  * PR #3 (85) residuals:
- * 1) LUMA_GATE_DISABLED scope: loopback or NODE_ENV dev/test only.
- * 2) Pi OS isolation spawn plan + env allowlist.
- * 3) Guarded undo: no orphan group/thread/space/prefs, full
- *    revision restoration.
+ * 1) LUMA_GATE_DISABLED scope: loopback AND NODE_ENV dev/test.
+ * 2) Pi OS isolation spawn plan + env allowlist + fail-closed
+ *    degraded policy.
+ * 3) Guarded undo: no orphan group/thread/space/prefs, monotonic
+ *    rev/_fieldRev advance (never rewind).
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { ACTION_CORE_JS } from "../src/action-core.ts";
 import {
   buildPiEnv,
   buildPiSpawnPlan,
+  piIsolationAllowed,
+  piIsolationPolicyFromEnv,
   PI_NOBODY_GID,
   PI_NOBODY_UID,
 } from "../src/agent.ts";
@@ -42,23 +45,24 @@ afterAll(async () => {
 });
 
 describe("residual 1: gate-disable scope", () => {
-  test("loopback hosts honored, public binds not", () => {
+  test("loopback AND dev/test required (both, not either)", () => {
     for (const h of ["127.0.0.1", "127.0.1.5", "localhost", "::1", "[::1]"]) {
       expect(isLoopbackHost(h)).toBe(true);
-      expect(gateDisableHonored({ host: h, nodeEnv: "production" })).toBe(true);
+      expect(gateDisableHonored({ host: h, nodeEnv: "development" })).toBe(true);
+      expect(gateDisableHonored({ host: h, nodeEnv: "test" })).toBe(true);
+      // Loopback alone is NOT enough (prod behind Traefik binds loopback).
+      expect(gateDisableHonored({ host: h, nodeEnv: "production" })).toBe(false);
+      expect(gateDisableHonored({ host: h })).toBe(false);
+      expect(gateDisableHonored({ host: h, nodeEnv: "staging" })).toBe(false);
     }
     for (const h of ["0.0.0.0", "::", "192.168.1.10", "10.0.0.5", "luma.halotec.my.id", undefined]) {
       expect(isLoopbackHost(h)).toBe(false);
+      // Dev/test alone is NOT enough on a public bind.
+      expect(gateDisableHonored({ host: h, nodeEnv: "development" })).toBe(false);
+      expect(gateDisableHonored({ host: h, nodeEnv: "test" })).toBe(false);
       expect(gateDisableHonored({ host: h, nodeEnv: "production" })).toBe(false);
       expect(gateDisableHonored({ host: h })).toBe(false);
     }
-  });
-
-  test("NODE_ENV development/test honored even on public bind", () => {
-    expect(gateDisableHonored({ host: "0.0.0.0", nodeEnv: "development" })).toBe(true);
-    expect(gateDisableHonored({ host: "0.0.0.0", nodeEnv: "test" })).toBe(true);
-    expect(gateDisableHonored({ host: "0.0.0.0", nodeEnv: "production" })).toBe(false);
-    expect(gateDisableHonored({ host: "0.0.0.0", nodeEnv: "staging" })).toBe(false);
   });
 
   test("auth gate: public+production ignores disable, warns, fail-closed", () => {
@@ -74,11 +78,17 @@ describe("residual 1: gate-disable scope", () => {
     expect(logs.some((l) => l.includes("DIABAIKAN"))).toBe(true);
   });
 
-  test("auth gate: loopback disable honored; password still wins", () => {
-    const dev = createAuthGate(undefined, () => {}, {
+  test("auth gate: loopback+test disable honored; password still wins", () => {
+    const loopbackProd = createAuthGate(undefined, () => {}, {
       disabled: true,
       host: "127.0.0.1",
       nodeEnv: "production",
+    });
+    expect(loopbackProd.state).toBe("not_configured");
+    const dev = createAuthGate(undefined, () => {}, {
+      disabled: true,
+      host: "127.0.0.1",
+      nodeEnv: "test",
     });
     expect(dev.state).toBe("disabled");
     expect(dev.isAuthed(new Request("http://x/"))).toBe(true);
@@ -110,12 +120,20 @@ describe("residual 1: gate-disable scope", () => {
     expect(status).toEqual({ gate: "not_configured", authed: false });
   });
 
-  test("server: public bind + NODE_ENV=test honors disable", async () => {
+  test("server: public bind + NODE_ENV=test still fail-closed", async () => {
     const server = start({
       hostname: "0.0.0.0",
       gateDisabled: true,
       nodeEnv: "test",
     });
+    const health = await (
+      await fetch(`http://127.0.0.1:${server.port}/healthz`)
+    ).json();
+    expect(health.gate).toBe("not_configured");
+  });
+
+  test("server: loopback + NODE_ENV=test honors disable", async () => {
+    const server = start({ gateDisabled: true, nodeEnv: "test" });
     const health = await (
       await fetch(`http://127.0.0.1:${server.port}/healthz`)
     ).json();
@@ -179,6 +197,37 @@ describe("residual 2: Pi isolation spawn plan", () => {
     expect(plan.mode).toBe("current-user");
     expect(plan.command).toBe("pi");
     expect(plan.uid).toBeUndefined();
+  });
+
+  test("fail-closed: current-user refused by default, opt-in only", () => {
+    // Namespace + nobody-drop always allowed.
+    for (const m of ["unshare-root", "unshare-user", "uid-drop"] as const) {
+      expect(piIsolationAllowed(m)).toBe(true);
+      expect(piIsolationAllowed(m, { requireIsolation: true, allowDegraded: false })).toBe(true);
+    }
+    // Degraded same-user: default refuse.
+    expect(piIsolationAllowed("current-user")).toBe(false);
+    expect(piIsolationAllowed("current-user", { requireIsolation: true })).toBe(false);
+    expect(piIsolationAllowed("current-user", { allowDegraded: false })).toBe(false);
+    // Explicit opt-ins.
+    expect(piIsolationAllowed("current-user", { allowDegraded: true })).toBe(true);
+    expect(piIsolationAllowed("current-user", { requireIsolation: false })).toBe(true);
+  });
+
+  test("isolation env policy: defaults fail-closed, explicit opt-in", () => {
+    expect(piIsolationPolicyFromEnv({})).toEqual({
+      requireIsolation: true, allowDegraded: false,
+    });
+    expect(piIsolationPolicyFromEnv({ LUMA_AGENT_ALLOW_DEGRADED: "1" })).toEqual({
+      requireIsolation: true, allowDegraded: true,
+    });
+    expect(piIsolationPolicyFromEnv({ AGENT_REQUIRE_ISOLATION: "0" })).toEqual({
+      requireIsolation: false, allowDegraded: false,
+    });
+    // Garbage values never opt in / never disable requirement.
+    expect(piIsolationPolicyFromEnv({
+      AGENT_REQUIRE_ISOLATION: "maybe", LUMA_AGENT_ALLOW_DEGRADED: "sure",
+    })).toEqual({ requireIsolation: true, allowDegraded: false });
   });
 
   test("env allowlist: private home/tmp, brain, key; no other secrets", () => {
@@ -312,10 +361,13 @@ describe("residual 3: guarded undo orphans + revision", () => {
     const beforeThread = JSON.parse(JSON.stringify(s.threads[0]));
     const out = run(s, "move_thread", { threadId: "th-1", groupName: "Sprint" });
     const group = s.groups.find((g: any) => g.name === "Sprint");
+    const afterRev = s.threads[0].rev;
     const rep = core.lumaActRestore(s, out.undo);
     expect(rep.skipped).toEqual([]);
     expect(s.groups.some((g: any) => g.id === group.id)).toBe(false);
-    expect(s.threads[0]).toEqual(beforeThread);
+    expect(s.threads[0].groupId).toBe(beforeThread.groupId);
+    expect(s.threads[0].title).toBe(beforeThread.title);
+    expect(s.threads[0].rev).toBeGreaterThan(afterRev);
     expectNoOrphans(s);
   });
 
@@ -331,7 +383,7 @@ describe("residual 3: guarded undo orphans + revision", () => {
     expectNoOrphans(s);
   });
 
-  test("full revision restoration: rev/_fieldRev/updatedAt exact", () => {
+  test("undo rev monotonic: advances beyond current, content restored", () => {
     const s = freshState();
     s.threads[0].rev = 7;
     s.threads[0]._fieldRev = { title: 7, pinned: 3, spaceId: 0, groupId: 0, messages: 5, deleted: 0 };
@@ -342,13 +394,22 @@ describe("residual 3: guarded undo orphans + revision", () => {
     expect(s.threads[0]._fieldRev.title).toBe(8);
     const rep = core.lumaActRestore(s, out.undo);
     expect(rep.skipped).toEqual([]);
-    expect(s.threads[0]).toEqual(beforeThread);
-    expect(s.threads[0].rev).toBe(7);
-    expect(s.threads[0]._fieldRev).toEqual(beforeThread._fieldRev);
+    // Content back to before, updatedAt included...
+    expect(s.threads[0].title).toBe(beforeThread.title);
     expect(s.threads[0].updatedAt).toBe(12345);
+    // ...but rev/_fieldRev advance beyond after-state (8), never rewind to 7.
+    expect(s.threads[0].rev).toBe(9);
+    for (const v of Object.values(s.threads[0]._fieldRev) as number[]) {
+      expect(v).toBe(9);
+    }
+    // Stale actor holding pre-undo baseRevision 8 now conflicts.
+    const stale = run(s, "rename_thread",
+      { threadId: "th-1", title: "Stale" }, { baseRevision: 8 });
+    expect(stale.result.ok).toBe(false);
+    expect(stale.result.reason).toBe("conflict");
   });
 
-  test("deleted group+threads undo restores exact revisions, no orphans", () => {
+  test("deleted group+threads undo restores content, rev advanced, no orphans", () => {
     const s = freshState();
     const beforeGroup = JSON.parse(JSON.stringify(s.groups[0]));
     const beforeThread = JSON.parse(JSON.stringify(s.threads[1]));
@@ -357,8 +418,14 @@ describe("residual 3: guarded undo orphans + revision", () => {
     expect(s.threads[1].groupId).toBeNull();
     const rep = core.lumaActRestore(s, out.undo);
     expect(rep.skipped).toEqual([]);
-    expect(s.groups.find((g: any) => g.id === "gr-1")).toEqual(beforeGroup);
-    expect(s.threads[1]).toEqual(beforeThread);
+    const g = s.groups.find((x: any) => x.id === "gr-1");
+    expect(g.name).toBe(beforeGroup.name);
+    expect(g.rev).toBeGreaterThan(beforeGroup.rev);
+    expect(s.threads[1].groupId).toBe(beforeThread.groupId);
+    expect(s.threads[1].rev).toBeGreaterThan(beforeThread.rev);
+    for (const v of Object.values(s.threads[1]._fieldRev) as number[]) {
+      expect(v).toBe(s.threads[1].rev);
+    }
     expectNoOrphans(s);
   });
 

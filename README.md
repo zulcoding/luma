@@ -95,11 +95,13 @@ brain/gate status and agent counts (`agentsActive` running,
 | `LUMA_SYSTEM_INSTRUCTION` | Optional override; built-in Bahasa Indonesia default otherwise |
 | `GEMINI_UPSTREAM_URL` | Optional endpoint override (confirm on first real connect) |
 | `LUMA_ACCESS_PASSWORD` | Access-gate password. Missing = FAIL-CLOSED: all guarded routes denied |
-| `LUMA_GATE_DISABLED` | `1` opens the gate without a password — honored only on loopback bind or `NODE_ENV=development/test`; ignored (fail-closed + warning) on public/production binds |
+| `LUMA_GATE_DISABLED` | `1` opens the gate without a password — honored only on loopback bind AND `NODE_ENV=development/test` (both required); ignored (fail-closed + warning) otherwise |
 | `NINEROUTER_API_KEY` / `BRAIN_BASE_URL` / `BRAIN_MODEL` | Text brain + Pi provider (server-side only) |
 | `AGENT_MAX_CONCURRENT` | Parallel Pi agents (default `4`, clamp 1–16); beyond this, spawns queue FIFO with status `antre` |
 | `AGENT_MAX_QUEUED` | Queue cap (default `32`); beyond this, spawn returns 429 `agent_antre_penuh` |
 | `AGENT_RUNNER` | `pi` in production; `mock` is local smoke only |
+| `AGENT_REQUIRE_ISOLATION` | Default `1` (fail-closed): Pi spawn refused when no unshare namespace and no nobody uid-drop |
+| `LUMA_AGENT_ALLOW_DEGRADED` | `1` = explicit operator opt-in to degraded same-user Pi; compose sets it with a warning, remove to fail closed |
 
 Parallel agents: `POST /api/agent` returns `202 {agentId,
 status:"berjalan"|"antre", queuePosition?}`; queued agents start

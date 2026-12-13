@@ -266,8 +266,11 @@ function lumaActSnapshot(state){
    conflict instead of silently overwriting newer work. Entities
    the action did not touch are never restored, so unrelated
    changes made after the action survive undo. Restored entities
-   are exact before-clones, including rev/_fieldRev/updatedAt
-   (full revision restoration).
+   carry before-content (incl. updatedAt) but rev/_fieldRev are
+   advanced MONOTONICALLY beyond every prior revision (before,
+   after, current): undo is a new revision, never a rewind, so
+   stale baseRevision actors still conflict instead of matching
+   a recycled rev.
    Dependency guard (no orphans): a created entity is NOT removed
    while anything that survives undo still references it (thread
    -> group/space, group -> space, prefs -> thread/space) — e.g.
@@ -348,16 +351,53 @@ function lumaActIntegrity(state){
   }
   return repaired;
 }
+/* Advance restored rev/_fieldRev beyond all priors. next =
+   max(rev and _fieldRev values across before/after/current)+1;
+   every known field is stamped at next. Entities with no rev
+   anywhere are left untouched. */
+function lumaActAdvanceRev(restored,priors){
+  var maxRev=-1,fields={};
+  (priors||[]).forEach(function(e){
+    if(!e)return;
+    if(typeof e.rev==="number"&&e.rev>maxRev)maxRev=e.rev;
+    var fr=e._fieldRev;
+    if(fr&&typeof fr==="object")Object.keys(fr).forEach(function(f){
+      fields[f]=1;
+      if(typeof fr[f]==="number"&&fr[f]>maxRev)maxRev=fr[f];
+    });
+  });
+  if(maxRev<0)return restored;
+  var next=maxRev+1;
+  restored.rev=next;
+  if(!restored._fieldRev||typeof restored._fieldRev!=="object")
+    restored._fieldRev={};
+  Object.keys(restored._fieldRev).forEach(function(f){fields[f]=1;});
+  Object.keys(fields).forEach(function(f){
+    restored._fieldRev[f]=next;});
+  return restored;
+}
 function lumaActRestore(state,undo){
   var ledger=state.actionLedger;
   if(!undo||!undo.before||!undo.after){
     var snap=undo||{};
+    var curById={};
+    lumaActUndoCollections().forEach(function(pair){
+      var list=pair[1](state)||[];
+      list.forEach(function(e){if(e&&e.id)curById[pair[0]+":"+e.id]=e;});
+    });
     state.spaces=lumaActClone(snap.spaces);
     state.groups=lumaActClone(snap.groups);
     state.threads=lumaActClone(snap.threads);
     state.tasks=lumaActClone(snap.tasks);
     state.studio=lumaActClone(snap.studio);
     state.prefs=lumaActClone(snap.prefs);
+    lumaActUndoCollections().forEach(function(pair){
+      var list=pair[1](state)||[];
+      list.forEach(function(e){
+        if(e&&e.id)lumaActAdvanceRev(e,
+          [e,curById[pair[0]+":"+e.id]]);
+      });
+    });
     lumaActIntegrity(state);
     state.actionLedger=ledger;
     return{restored:["*"],skipped:[]};
@@ -459,16 +499,18 @@ function lumaActRestore(state,undo){
       }
     });
   }
-  /* Phase 3: apply. Restore = exact before-clone (rev/_fieldRev/
-     updatedAt included). */
+  /* Phase 3: apply. Restore = before-content with rev/_fieldRev
+     advanced monotonically beyond before/after/current. */
   plan.forEach(function(e){
     if(e.decision==="remove"){
       var idx=e.list.indexOf(e.c);
       if(idx>=0)e.list.splice(idx,1);
       restored.push(e.label);
     }else if(e.decision==="restore"){
-      if(e.c)e.list[e.list.indexOf(e.c)]=lumaActClone(e.b);
-      else e.list.push(lumaActClone(e.b));
+      var restoredEnt=lumaActAdvanceRev(lumaActClone(e.b),
+        [e.b,e.a,e.c]);
+      if(e.c)e.list[e.list.indexOf(e.c)]=restoredEnt;
+      else e.list.push(restoredEnt);
       restored.push(e.label);
     }else skipped.push(e.label);
   });

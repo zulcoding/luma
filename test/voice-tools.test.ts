@@ -188,6 +188,7 @@ function startServer(
     // Ungated test servers opt in explicitly (P1-01 fail-closed);
     // failClosed exercises the missing-password deny path.
     gateDisabled: !password && !opts.failClosed,
+    nodeEnv: "test",
     agentRunner: "mock",
   });
   servers.push(server);

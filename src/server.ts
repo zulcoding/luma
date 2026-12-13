@@ -53,8 +53,8 @@ export interface RelayServerOptions {
    * gateDisabled / env LUMA_GATE_DISABLED=1 (local dev only). */
   accessPassword?: string;
   /** Explicit dev-only gate bypass; default env LUMA_GATE_DISABLED=1.
-   * Honored only on loopback bind or NODE_ENV=development/test;
-   * ignored (fail-closed + warning) on public/production binds. */
+   * Honored only on loopback bind AND NODE_ENV=development/test
+   * (both required); ignored (fail-closed + warning) otherwise. */
   gateDisabled?: boolean;
   /** NODE_ENV override for the gate-disable scope check (tests). */
   nodeEnv?: string;
