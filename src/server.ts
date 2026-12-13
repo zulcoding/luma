@@ -52,8 +52,12 @@ export interface RelayServerOptions {
    * FAIL-CLOSED deny (healthz gate:"not_configured") unless
    * gateDisabled / env LUMA_GATE_DISABLED=1 (local dev only). */
   accessPassword?: string;
-  /** Explicit dev-only gate bypass; default env LUMA_GATE_DISABLED=1. */
+  /** Explicit dev-only gate bypass; default env LUMA_GATE_DISABLED=1.
+   * Honored only on loopback bind or NODE_ENV=development/test;
+   * ignored (fail-closed + warning) on public/production binds. */
   gateDisabled?: boolean;
+  /** NODE_ENV override for the gate-disable scope check (tests). */
+  nodeEnv?: string;
   /** Agent runner override ("pi" | "mock"); default env AGENT_RUNNER. */
   agentRunner?: string;
   /** Parallel Pi agents; default env AGENT_MAX_CONCURRENT or 4. */
@@ -122,6 +126,8 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       disabled:
         options.gateDisabled ??
         process.env.LUMA_GATE_DISABLED === "1",
+      host: options.hostname ?? process.env.HOST ?? "127.0.0.1",
+      nodeEnv: options.nodeEnv ?? process.env.NODE_ENV,
     },
   );
   const agents = new AgentManager({

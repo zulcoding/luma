@@ -32,8 +32,10 @@ Read actions return data (search hits, summary, transcript).
   E2E must include unauthenticated rejection test.
 - FAIL-CLOSED (P1-01): missing `LUMA_ACCESS_PASSWORD` denies all
   guarded routes (healthz gate:"not_configured", login 503, startup
-  warning). Only explicit `LUMA_GATE_DISABLED=1` opens the gate
-  (healthz gate:"disabled") — local dev only, never production.
+  warning). `LUMA_GATE_DISABLED=1` opens the gate (healthz
+  gate:"disabled") ONLY on a loopback bind or with
+  NODE_ENV=development/test; on a public/production bind it is
+  ignored with a startup warning and the gate stays fail-closed.
 
 ## 2. /api/agent (Step 2)
 
@@ -72,12 +74,22 @@ start automatically when a slot frees; Stop works for queued too.
 - Tool hardening (P1-02): Pi runs `--tools read,write,edit`
   allowlist (no bash; verified on pinned pi 0.73.1), cwd = per-task
   tmp work dir only, env allowlist above, host paths stripped from
-  brief/snapshot/action-result prompts. RESIDUAL RISK: file tools
-  are not OS-sandboxed — a prompt-injected agent could read/write
-  absolute paths reachable by the container user (incl.
-  /proc/self/environ). Containment is the container: non-root,
-  read-only rootfs, tmpfs, cap_drop ALL, no host mounts. Pi output
-  is untrusted; destructive actions still need user confirmation.
+  brief/snapshot/action-result prompts.
+- OS isolation (best-effort, probed once): unshare mount+pid
+  namespace when allowed — only work/+home/ bind-mounted into a
+  private tmpfs /tmp, /app+/home+/root hidden, /proc remounted,
+  system dirs read-only, setpriv drops all capabilities +
+  no-new-privs before Pi exec (root parent also setuids nobody
+  65534; non-root parent maps container user to inner root for
+  mount setup, caps dropped before Pi). Network namespace is NOT
+  unshared (Pi needs 9Router). Fallback when unshare is denied
+  (Docker seccomp / nested userns): root parent spawns Pi as
+  nobody uid/gid; non-root container user runs Pi as itself with
+  0700 private task dirs. RESIDUAL RISK in fallback: file tools
+  can reach absolute paths readable by the container user.
+  Containment is also the container: non-root, read-only rootfs,
+  tmpfs, cap_drop ALL, no host mounts. Pi output is untrusted;
+  destructive actions still need user confirmation.
 - Result: Pi final message text (<=8000 chars) + optional files
   (name + text content <=32 KiB each, max 5) for Studio attach.
 
@@ -146,7 +158,12 @@ Safety tiers:
   destructive still requires the card. Denied -> result ok=false
   reason="denied".
 - Non-destructive: execute immediately + undo toast (10s) restoring
-  exact before-state snapshot of affected entities.
+  exact before-state snapshot of affected entities, including
+  rev/_fieldRev/updatedAt (full revision restoration). Guarded:
+  entities edited since are skipped (user value kept), and a
+  created entity is never removed while a surviving thread/group/
+  prefs still references it — undo never leaves orphan
+  group/thread/space references.
 - Read-only: no toast, result returned to actor/thread.
 - Agent mutates only via this handler; no direct state access.
 
