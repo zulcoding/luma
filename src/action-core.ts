@@ -258,16 +258,84 @@ function lumaActSnapshot(state){
     threads:state.threads,tasks:state.tasks,studio:state.studio,
     prefs:state.prefs});
 }
-function lumaActRestore(state,snap){
+/* Guarded undo (P1-03): undo = {before, after} snapshots. Only
+   entities the action actually changed are restored, and only if
+   their current revision/content still equals the after-state.
+   If the user edited an entity since, it is SKIPPED (user value
+   kept) and reported in skipped[] so the client can toast a
+   conflict instead of silently overwriting newer work. Entities
+   the action did not touch are never restored, so unrelated
+   changes made after the action survive undo. Legacy plain
+   snapshots (no before/after) restore wholesale for compat. */
+function lumaActUndoCollections(){
+  return [["spaces",function(s){return s.spaces;}],
+    ["groups",function(s){return s.groups;}],
+    ["threads",function(s){return s.threads;}],
+    ["tasks",function(s){return s.tasks;}],
+    ["studio.docs",function(s){return s.studio?s.studio.docs:null;}],
+    ["studio.decks",function(s){return s.studio?s.studio.decks:null;}],
+    ["studio.visuals",function(s){return s.studio?s.studio.visuals:null;}]];
+}
+function lumaActSameEntity(a,b){
+  if(!a||!b)return a===b;
+  if(typeof a.rev==="number"&&typeof b.rev==="number"&&a.rev!==b.rev)
+    return false;
+  return JSON.stringify(a)===JSON.stringify(b);
+}
+function lumaActRestore(state,undo){
   var ledger=state.actionLedger;
-  state.spaces=lumaActClone(snap.spaces);
-  state.groups=lumaActClone(snap.groups);
-  state.threads=lumaActClone(snap.threads);
-  state.tasks=lumaActClone(snap.tasks);
-  state.studio=lumaActClone(snap.studio);
-  state.prefs=lumaActClone(snap.prefs);
+  if(!undo||!undo.before||!undo.after){
+    var snap=undo||{};
+    state.spaces=lumaActClone(snap.spaces);
+    state.groups=lumaActClone(snap.groups);
+    state.threads=lumaActClone(snap.threads);
+    state.tasks=lumaActClone(snap.tasks);
+    state.studio=lumaActClone(snap.studio);
+    state.prefs=lumaActClone(snap.prefs);
+    state.actionLedger=ledger;
+    return{restored:["*"],skipped:[]};
+  }
+  var before=undo.before,after=undo.after;
+  var restored=[],skipped=[];
+  lumaActUndoCollections().forEach(function(pair){
+    var name=pair[0],get=pair[1];
+    var curList=get(state),befList=get(before)||[],aftList=get(after)||[];
+    if(!Array.isArray(curList))return;
+    function byId(list){var m={};list.forEach(function(e){
+      if(e&&e.id)m[e.id]=e;});return m;}
+    var cur=byId(curList),bef=byId(befList),aft=byId(aftList);
+    var ids={};
+    Object.keys(bef).forEach(function(id){ids[id]=1;});
+    Object.keys(aft).forEach(function(id){ids[id]=1;});
+    Object.keys(ids).forEach(function(id){
+      var b=bef[id],a=aft[id],c=cur[id];
+      if(b&&a&&lumaActSameEntity(b,a))return; /* untouched by action */
+      var label=name+":"+id;
+      if(a&&!b){ /* created by action: remove if unchanged since */
+        if(!c)return;
+        if(lumaActSameEntity(c,a)){
+          var idx=curList.indexOf(c);curList.splice(idx,1);
+          restored.push(label);
+        }else skipped.push(label);
+      }else if(b&&!a){ /* deleted by action: re-add if still absent */
+        if(!c){curList.push(lumaActClone(b));restored.push(label);}
+        else skipped.push(label);
+      }else if(b&&a){ /* modified: restore only if still after-state */
+        if(c&&lumaActSameEntity(c,a)){
+          curList[curList.indexOf(c)]=lumaActClone(b);
+          restored.push(label);
+        }else skipped.push(label);
+      }
+    });
+  });
+  /* prefs: no rev; restore only if unchanged since the action. */
+  if(JSON.stringify(before.prefs)!==JSON.stringify(after.prefs)){
+    if(JSON.stringify(state.prefs)===JSON.stringify(after.prefs)){
+      state.prefs=lumaActClone(before.prefs);restored.push("prefs");
+    }else skipped.push("prefs");
+  }
   state.actionLedger=ledger;
-  return state;
+  return{restored:restored,skipped:skipped};
 }
 /* Main executor. env: {now, uid, confirmed}. Returns
    {result, tier, impact, undo?, needsConfirm?}. */
@@ -812,7 +880,7 @@ function lumaActExecute(state,act,env){
   if(!result)fail("invalid","Aksi tidak bisa dijalankan.");
   lumaActRecord(state,result);
   return{result:result,tier:tierInfo.tier,impact:tierInfo.impact,
-    undo:result.ok?undo:null};
+    undo:(result.ok&&undo)?{before:undo,after:lumaActSnapshot(state)}:null};
 }
 `;
 

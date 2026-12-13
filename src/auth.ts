@@ -1,10 +1,11 @@
 /**
  * Access gate for Luma (CONTRACTS.md section 1 + Gemini hardening).
  *
- * - Password from env LUMA_ACCESS_PASSWORD. If unset/empty the gate is
- *   DISABLED (healthz reports gate:"not_configured") so deploying this
- *   code before Rizky sets a password does not lock him out. Agent
- *   spawn additionally requires the gate to be configured (server.ts).
+ * - Password from env LUMA_ACCESS_PASSWORD. FAIL-CLOSED (P1-01): if
+ *   unset/empty and LUMA_GATE_DISABLED is not exactly "1", every
+ *   guarded route is DENIED (healthz gate:"not_configured") and a
+ *   startup warning is logged. Only explicit LUMA_GATE_DISABLED=1
+ *   (local dev) opens the gate (healthz gate:"disabled").
  * - POST /api/login {password}: timingSafeEqual compare, rate limit
  *   5 failed attempts / 15 min / IP, then 429. Success sets cookie
  *   luma_session (32-byte random token, in-memory session map,
@@ -28,9 +29,11 @@ const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 const FAILURES_MAX_IPS = 1000;
 
 export interface AuthGate {
-  /** True when LUMA_ACCESS_PASSWORD is set (gate enforced). */
+  /** True when password set OR gate explicitly disabled for dev. */
   configured: boolean;
-  /** True when request may proceed (gate off, or valid session). */
+  /** "configured" | "disabled" | "not_configured" (fail-closed). */
+  state: "configured" | "disabled" | "not_configured";
+  /** True when request may proceed (dev-disabled, or valid session). */
   isAuthed(req: Request): boolean;
   login(req: Request, socketIp: string | undefined): Promise<Response>;
   logout(req: Request): Response;
@@ -125,10 +128,27 @@ function sessionCookie(token: string, req: Request, maxAgeSec: number): string {
 }
 
 export function createAuthGate(
-  password: string | undefined,
+password: string | undefined,
   log: (line: string) => void = () => {},
+  opts: { disabled?: boolean } = {},
 ): AuthGate {
-  const configured = Boolean(password);
+  const hasPassword = Boolean(password);
+  const disabled = !hasPassword && opts.disabled === true;
+  const configured = hasPassword || disabled;
+  const state = hasPassword
+    ? "configured"
+    : disabled
+      ? "disabled"
+      : "not_configured";
+  if (state === "not_configured") {
+    log(
+      "[auth] PERINGATAN: LUMA_ACCESS_PASSWORD belum diatur — gerbang " +
+        "FAIL-CLOSED, semua akses ditolak. Atur kata sandi, atau " +
+        "LUMA_GATE_DISABLED=1 hanya untuk dev lokal.",
+    );
+  } else if (state === "disabled") {
+    log("[auth] PERINGATAN: gerbang akses DINONAKTIFKAN (LUMA_GATE_DISABLED=1, dev saja).");
+  }
   const sessions = new Map<string, number>(); // token -> expiresAtMs
   const failures = new Map<string, number[]>(); // ip -> failure times
 
@@ -146,15 +166,23 @@ export function createAuthGate(
 
   return {
     configured,
+    state,
 
     isAuthed(req) {
-      if (!configured) return true;
+      if (disabled) return true;
+      if (!hasPassword) return false; // fail-closed
       return validSession(req);
     },
 
     async login(req, socketIp) {
-      if (!configured) {
-        return Response.json({ ok: true, gate: "not_configured" });
+      if (disabled) {
+        return Response.json({ ok: true, gate: "disabled" });
+      }
+      if (!hasPassword) {
+        return Response.json(
+          { error: "gerbang_belum_siap" },
+          { status: 503 },
+        );
       }
       const ip = clientIp(req, socketIp);
       const now = Date.now();
@@ -211,8 +239,8 @@ export function createAuthGate(
 
     status(req) {
       return Response.json({
-        gate: configured ? "configured" : "not_configured",
-        authed: !configured || validSession(req),
+        gate: state,
+        authed: disabled || (hasPassword && validSession(req)),
       });
     },
   };

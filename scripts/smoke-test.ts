@@ -146,6 +146,7 @@ if (EXTERNAL_URL) {
     hostname: "127.0.0.1",
     allowedOrigins: ALLOWED_ORIGIN,
     upstream: new MockUpstreamConnector(),
+    gateDisabled: true, // local smoke only (P1-01)
     log: (line) => console.log(line),
   });
   url = `ws://127.0.0.1:${relay.port}/ws`;
@@ -293,6 +294,7 @@ try {
       upstream: new MockUpstreamConnector([
         { afterChunks: 1, goAway: true, goAwayTimeLeft: "5s" },
       ]),
+      gateDisabled: true, // local smoke only (P1-01)
       log: (line) => console.log(line),
     });
     try {

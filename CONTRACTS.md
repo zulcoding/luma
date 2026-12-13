@@ -30,6 +30,10 @@ Read actions return data (search hits, summary, transcript).
 - `POST /api/logout` clears session. `GET /api/session` -> {ok}.
 - Unauthenticated API call -> 401 {error:"belum_login"}.
   E2E must include unauthenticated rejection test.
+- FAIL-CLOSED (P1-01): missing `LUMA_ACCESS_PASSWORD` denies all
+  guarded routes (healthz gate:"not_configured", login 503, startup
+  warning). Only explicit `LUMA_GATE_DISABLED=1` opens the gate
+  (healthz gate:"disabled") — local dev only, never production.
 
 ## 2. /api/agent (Step 2)
 
@@ -65,6 +69,15 @@ start automatically when a slot frees; Stop works for queued too.
   glm/glm-5.3-flash, key env NINEROUTER_API_KEY only. No other env
   secrets passed (explicit allowlist). Process group kill on
   stop/timeout/error; no zombies.
+- Tool hardening (P1-02): Pi runs `--tools read,write,edit`
+  allowlist (no bash; verified on pinned pi 0.73.1), cwd = per-task
+  tmp work dir only, env allowlist above, host paths stripped from
+  brief/snapshot/action-result prompts. RESIDUAL RISK: file tools
+  are not OS-sandboxed — a prompt-injected agent could read/write
+  absolute paths reachable by the container user (incl.
+  /proc/self/environ). Containment is the container: non-root,
+  read-only rootfs, tmpfs, cap_drop ALL, no host mounts. Pi output
+  is untrusted; destructive actions still need user confirmation.
 - Result: Pi final message text (<=8000 chars) + optional files
   (name + text content <=32 KiB each, max 5) for Studio attach.
 

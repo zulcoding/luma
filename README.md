@@ -94,7 +94,8 @@ brain/gate status and agent counts (`agentsActive` running,
 | `GEMINI_LIVE_VOICE` | Optional prebuilt voice name; empty = model default |
 | `LUMA_SYSTEM_INSTRUCTION` | Optional override; built-in Bahasa Indonesia default otherwise |
 | `GEMINI_UPSTREAM_URL` | Optional endpoint override (confirm on first real connect) |
-| `LUMA_ACCESS_PASSWORD` | Access-gate password; required before agent spawn works |
+| `LUMA_ACCESS_PASSWORD` | Access-gate password. Missing = FAIL-CLOSED: all guarded routes denied |
+| `LUMA_GATE_DISABLED` | `1` opens the gate without a password — local dev only, never production |
 | `NINEROUTER_API_KEY` / `BRAIN_BASE_URL` / `BRAIN_MODEL` | Text brain + Pi provider (server-side only) |
 | `AGENT_MAX_CONCURRENT` | Parallel Pi agents (default `4`, clamp 1–16); beyond this, spawns queue FIFO with status `antre` |
 | `AGENT_MAX_QUEUED` | Queue cap (default `32`); beyond this, spawn returns 429 `agent_antre_penuh` |

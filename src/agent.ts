@@ -25,6 +25,16 @@
  * timeout kills the whole process group. Task dir wiped on finish;
  * output files collected first (regular files in work/, symlink /
  * traversal rejected, max 5 x 32 KiB).
+ *
+ * Tool hardening (P1-02): Pi runs with --tools read,write,edit
+ * allowlist (verified supported by pinned pi 0.73.1) — NO bash.
+ * Host paths are stripped from brief/snapshot before prompting.
+ * RESIDUAL RISK: read/write/edit are not OS-sandboxed; a prompt-
+ * injected agent could read/write absolute paths reachable by the
+ * container user (incl. /proc/self/environ). Mitigations are the
+ * container itself: non-root, read-only rootfs, tmpfs work dir,
+ * cap_drop ALL, no host mounts, env allowlist. Treat Pi output as
+ * untrusted; destructive workspace actions still need user confirm.
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
@@ -38,6 +48,20 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+
+/** Pi tool allowlist: file tools only, never bash/shell (P1-02). */
+export const PI_TOOL_ALLOWLIST = "read,write,edit";
+
+/** Strip host filesystem paths from text sent to Pi (P1-02). */
+export function stripHostPaths(text: string): string {
+  return text
+    .replace(
+      /(?:\/(?:home|root|tmp|var|etc|usr|opt|proc|sys|mnt|srv|Users))(?:\/[\w.@%+=:,~-]+)+/g,
+      "[path]",
+    )
+    .replace(/~\/[\w.@%+=:,~/-]*/g, "[path]")
+    .replace(/[A-Za-z]:\\[\w.@%+=:,~\\-]+/g, "[path]");
+}
 import { randomUUID } from "node:crypto";
 
 export type AgentStatus =
@@ -464,8 +488,11 @@ export class AgentManager {
         "--provider", "9router",
         "--model", model,
         "--no-session",
+        "--tools", PI_TOOL_ALLOWLIST,
         "--no-extensions",
         "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
         "--no-context-files",
         "--append-system-prompt",
         "Kamu agen eksekutor Luma. Kerjakan tugas di direktori kerja saat ini. " +
@@ -535,18 +562,20 @@ export class AgentManager {
       else this.#finish(a, "gagal", undefined, `exit_${code ?? "signal"}`);
     });
 
-    const prompt =
+    const prompt = stripHostPaths(
       brief.slice(0, 4000) +
-      (snapshot
-        ? `\n\nSnapshot workspace Luma (indeks ringkas): ${JSON.stringify(snapshot).slice(0, 6000)}`
-        : "");
+        (snapshot
+          ? `\n\nSnapshot workspace Luma (indeks ringkas): ${JSON.stringify(snapshot).slice(0, 6000)}`
+          : ""),
+    );
     this.#sendPrompt(a, prompt);
   }
 
   #sendPrompt(a: AgentRecord, message: string) {
     try {
       a.child?.stdin?.write(
-        JSON.stringify({ type: "prompt", message }) + "\n",
+        JSON.stringify({ type: "prompt", message: stripHostPaths(message) }) +
+          "\n",
       );
     } catch {}
   }
