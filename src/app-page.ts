@@ -464,8 +464,13 @@ function fmtClock(sec){sec=Math.max(0,Math.floor(sec));var m=Math.floor(sec/60),
 function fmtTime(ts){var d=new Date(ts);return (d.getHours()<10?"0":"")+d.getHours()+":"+(d.getMinutes()<10?"0":"")+d.getMinutes();}
 function toast(msg,opts){
   var stack=$("#toast-stack");if(!stack)return;
-  while(stack.children.length>=2){var old=stack.firstChild;
-    if(old._dismiss)old._dismiss();else old.remove();} /* cap 2 */
+  while(stack.children.length>=2){ /* cap 2: evict synchronously,
+    oldest non-action first so an Urungkan toast is preserved */
+    var old=null;
+    for(var i=0;i<stack.children.length;i++){
+      if(!stack.children[i]._hasAction){old=stack.children[i];break;}}
+    if(!old)old=stack.firstChild;
+    if(old._evict)old._evict();else old.remove();}
   var t=document.createElement("div");t.className="toast-item";
   var span=document.createElement("span");span.textContent=msg;t.appendChild(span);
   var hasAction=!!(opts&&opts.actionLabel&&opts.onAction);
@@ -479,10 +484,15 @@ function toast(msg,opts){
   requestAnimationFrame(function(){t.classList.add("show");});
   var duration=(opts&&opts.duration)||2600,remaining=duration,started=0,timer=null;
   var hovered=false,focused=false,paused=false,dismissed=false;
+  t._hasAction=hasAction;
   function dismiss(){if(dismissed)return;dismissed=true;
     clearTimeout(timer);timer=null;t.classList.remove("show");
     setTimeout(function(){t.remove();},230);}
   t._dismiss=dismiss;
+  /* Eviction must shrink the stack now: animated dismiss() removes
+     after 230ms, which would spin the cap loop forever. */
+  function evict(){dismissed=true;clearTimeout(timer);timer=null;t.remove();}
+  t._evict=evict;
   function arm(){clearTimeout(timer);timer=null;
     if(dismissed||paused)return;
     started=Date.now();timer=setTimeout(dismiss,remaining);}
