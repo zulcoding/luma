@@ -354,10 +354,10 @@ function lumaActExecute(state,act,env){
         if(inTitle||snippet)hits.push({kind:"thread",id:t.id,title:t.title,
           snippet:snippet||null});
       });
-      ["docs","decks","visuals"].forEach(function(k){
-        ((state.studio||{})[k]||[]).forEach(function(it){
+      [["docs","doc"],["decks","slides"],["visuals","visual"]].forEach(function(pair){
+        ((state.studio||{})[pair[0]]||[]).forEach(function(it){
           if(it.title.toLowerCase().indexOf(q)>=0)
-            hits.push({kind:"studio",id:it.id,title:it.title,snippet:null});
+            hits.push({kind:"studio",mode:pair[1],id:it.id,title:it.title,snippet:null});
         });
       });
       state.tasks.forEach(function(t){

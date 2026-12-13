@@ -7,8 +7,9 @@ describe("sweep fixes P1/P2/P3", () => {
     expect(APP_PAGE_HTML).toContain("#toast-stack{position:fixed;top:");
     expect(APP_PAGE_HTML).not.toContain("#toast{position:fixed;left:50%;bottom:");
     expect(APP_PAGE_HTML).toContain("while(stack.children.length>=2)");
-    expect(APP_PAGE_HTML).toContain('t.addEventListener("mouseenter",pause)');
-    expect(APP_PAGE_HTML).toContain('t.addEventListener("focusin",pause)');
+    expect(APP_PAGE_HTML).toContain('t.addEventListener("mouseenter"');
+    expect(APP_PAGE_HTML).toContain('t.addEventListener("focusin"');
+    expect(APP_PAGE_HTML).toContain("syncPause");
     expect(APP_PAGE_HTML).toContain("--composer-height");
     expect(APP_PAGE_HTML).toContain("trackComposerHeight");
     expect(APP_PAGE_HTML).toContain("max-width:calc(100vw - 24px)"); // 390px safe
