@@ -105,7 +105,7 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
 #hamburger{display:none}
 #view{flex:1;overflow-y:auto;min-height:0}
-.column{max-width:740px;margin:0 auto;padding:20px 16px 28px;width:100%}
+.column{max-width:740px;margin:0 auto;padding:20px 16px calc(28px + var(--composer-height,96px));width:100%}
 /* ---------- chat ---------- */
 .empty-hero{text-align:center;padding:48px 0 26px}
 .empty-hero .logo{width:56px;height:56px;border-radius:18px;font-size:26px;margin:0 auto 14px}
@@ -150,6 +150,11 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 .transcript-card .tc-head>*{flex:none}
 .transcript-card .tc-head .tc-spacer{flex:1;min-width:0}
 .tc-summary{font-size:14px;color:var(--muted);line-height:1.55;margin-top:7px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.search-hits{display:flex;flex-direction:column;gap:6px;margin-top:9px;max-width:560px}
+.search-hit{display:flex;align-items:center;gap:9px;text-align:left;border:1px solid var(--border);background:var(--panel);border-radius:12px;padding:9px 12px;width:100%}
+.search-hit:hover{background:var(--hover)}
+.search-hit .ttl{display:block;font-weight:600;font-size:14px}
+.search-hit .meta{display:block;color:var(--muted);font-size:12.5px;margin-top:1px}
 .badge{font-size:11px;border:1px solid var(--border);border-radius:999px;padding:1px 8px;color:var(--muted);flex:none}
 .tc-turn{font-size:14px;line-height:1.55;padding:6px 0;border-top:1px solid var(--border)}
 .tc-turn .who{font-weight:600;font-size:12.5px}
@@ -301,9 +306,11 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 #modal p{font-size:14px;color:var(--muted);line-height:1.55;margin-bottom:14px}
 #modal .row{display:flex;gap:9px;justify-content:flex-end;margin-top:16px}
 #modal input,#modal select{width:100%;margin-bottom:10px}
-#toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%) translateY(16px);background:var(--accent);color:var(--on-accent);border-radius:999px;padding:10px 19px;font-size:14px;font-weight:500;z-index:110;opacity:0;pointer-events:none;transition:all .22s;max-width:92vw;text-align:center;display:flex;align-items:center;gap:12px}
-#toast.show{opacity:1;transform:translateX(-50%);pointer-events:auto}
-#toast .toast-action{font-weight:700;text-decoration:underline;text-underline-offset:3px;padding:2px 4px;flex:none}
+:root{--composer-height:96px}
+#toast-stack{position:fixed;top:calc(12px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:110;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none;width:max-content;max-width:calc(100vw - 24px)}
+.toast-item{background:var(--accent);color:var(--on-accent);border-radius:999px;padding:10px 19px;font-size:14px;font-weight:500;opacity:0;transform:translateY(-8px);transition:all .22s;max-width:calc(100vw - 24px);text-align:center;display:flex;align-items:center;gap:12px;pointer-events:auto;box-shadow:var(--shadow)}
+.toast-item.show{opacity:1;transform:none}
+.toast-item .toast-action{font-weight:700;text-decoration:underline;text-underline-offset:3px;padding:2px 4px;flex:none}
 #modal .impact{border:1px solid var(--border);border-radius:12px;padding:11px 14px;margin-bottom:6px;background:var(--panel)}
 #modal .impact li{font-size:13.5px;color:var(--muted);line-height:1.6;margin-left:16px}
 #modal .btn.danger{background:var(--danger);border-color:var(--danger);color:#fff;font-weight:600}
@@ -333,7 +340,6 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
   .starter-grid{grid-template-columns:1fr}
   #tugas-layout{grid-template-columns:1fr}
   #studio{width:100vw}
-  #toast{bottom:150px}
 }
 </style>
 </head>
@@ -379,7 +385,7 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
   <div id="call-resize" role="button" aria-label="Ubah ukuran"></div>
 </div>
 <div id="orb" role="group" aria-label="Panggilan Luma melayang">
-  <button id="orb-avatar" aria-label="Perbesar panggilan"><span class="dot"></span><span class="l">L</span></button>
+  <button id="orb-avatar" aria-hidden="true" tabindex="-1" title="Perbesar panggilan"><span class="dot"></span><span class="l">L</span></button>
   <span id="orb-status">00:00</span>
   <span class="orb-sep"></span>
   <button class="orb-btn end" id="orb-end" aria-label="Akhiri panggilan"></button>
@@ -387,7 +393,7 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
   <button class="orb-btn" id="orb-expand" aria-label="Perbesar panggilan"></button>
 </div>
 <div id="modal-back"><div id="modal"></div></div>
-<div id="toast"></div>
+<div id="toast-stack" aria-live="polite"></div>
 <div id="login-gate" role="dialog" aria-label="Masuk ke Luma">
   <div class="login-card">
     <div class="logo">L</div>
@@ -457,18 +463,60 @@ function uid(p){return (p||"id")+"-"+Date.now().toString(36)+"-"+Math.random().t
 function fmtClock(sec){sec=Math.max(0,Math.floor(sec));var m=Math.floor(sec/60),s=sec%60;return (m<10?"0":"")+m+":"+(s<10?"0":"")+s;}
 function fmtTime(ts){var d=new Date(ts);return (d.getHours()<10?"0":"")+d.getHours()+":"+(d.getMinutes()<10?"0":"")+d.getMinutes();}
 function toast(msg,opts){
-  var t=$("#toast");
-  t.innerHTML="";
+  var stack=$("#toast-stack");if(!stack)return;
+  while(stack.children.length>=2){ /* cap 2: evict synchronously,
+    oldest non-action first so an Urungkan toast is preserved */
+    var old=null;
+    for(var i=0;i<stack.children.length;i++){
+      if(!stack.children[i]._hasAction){old=stack.children[i];break;}}
+    if(!old)old=stack.firstChild;
+    if(old._evict)old._evict();else old.remove();}
+  var t=document.createElement("div");t.className="toast-item";
   var span=document.createElement("span");span.textContent=msg;t.appendChild(span);
-  if(opts&&opts.actionLabel&&opts.onAction){
+  var hasAction=!!(opts&&opts.actionLabel&&opts.onAction);
+  if(hasAction){
     var b=document.createElement("button");
     b.className="toast-action";b.textContent=opts.actionLabel;
-    b.onclick=function(){t.classList.remove("show");opts.onAction();};
+    b.onclick=function(){dismiss();opts.onAction();};
     t.appendChild(b);
   }
-  t.classList.add("show");clearTimeout(t._h);
-  t._h=setTimeout(function(){t.classList.remove("show");},
-    (opts&&opts.duration)||2600);
+  stack.appendChild(t);
+  requestAnimationFrame(function(){t.classList.add("show");});
+  var duration=(opts&&opts.duration)||2600,remaining=duration,started=0,timer=null;
+  var hovered=false,focused=false,paused=false,dismissed=false;
+  t._hasAction=hasAction;
+  function dismiss(){if(dismissed)return;dismissed=true;
+    clearTimeout(timer);timer=null;t.classList.remove("show");
+    setTimeout(function(){t.remove();},230);}
+  t._dismiss=dismiss;
+  /* Eviction must shrink the stack now: animated dismiss() removes
+     after 230ms, which would spin the cap loop forever. */
+  function evict(){dismissed=true;clearTimeout(timer);timer=null;t.remove();}
+  t._evict=evict;
+  function arm(){clearTimeout(timer);timer=null;
+    if(dismissed||paused)return;
+    started=Date.now();timer=setTimeout(dismiss,remaining);}
+  function syncPause(){
+    var want=hasAction&&(hovered||focused);
+    if(want===paused)return; /* single pause state, no duplicate timers */
+    paused=want;
+    if(paused){clearTimeout(timer);timer=null;
+      remaining=Math.max(600,remaining-(Date.now()-started));}
+    else arm();
+  }
+  /* Urungkan must stay reachable: hover/focus pauses auto-dismiss. */
+  t.addEventListener("mouseenter",function(){hovered=true;syncPause();});
+  t.addEventListener("mouseleave",function(){hovered=false;syncPause();});
+  t.addEventListener("focusin",function(){focused=true;syncPause();});
+  t.addEventListener("focusout",function(){focused=false;syncPause();});
+  arm();
+}
+function trackComposerHeight(){
+  var c=$("#composer-wrap");if(!c)return;
+  function apply(){document.documentElement.style.setProperty(
+    "--composer-height",c.offsetHeight+"px");}
+  apply();
+  if(window.ResizeObserver)new ResizeObserver(apply).observe(c);
 }
 function copyText(text,msg){
   function done(){toast(msg||"Disalin");}
@@ -1069,7 +1117,7 @@ function transcriptCardHtml(msg){
       h+="<div class='tc-turn'><span class='who'>"+esc(turn.speaker)+"</span>"+
         "<span class='at'>"+fmtClock(turn.atSec)+"</span><div>"+esc(turn.text)+"</div></div>";
     });
-    h+="<div style='display:flex;gap:8px;margin-top:11px'>"+
+    h+="<div class='tc-actions' style='display:flex;gap:8px;margin-top:11px;padding-bottom:6px;flex-wrap:wrap'>"+
       "<button class='btn' data-copy-transcript='"+msg.id+"'>Salin transkrip</button>"+
       "<button class='btn' data-open-studio='doc'>Buka Studio</button></div>";
   }
@@ -1095,6 +1143,14 @@ function messageHtml(msg){
   }
   var h="<div class='msg luma'>"+subtasksHtml(msg);
   if(msg.text)h+="<div class='body'>"+esc(msg.text)+"</div>";
+  if(msg.searchHits&&msg.searchHits.length){
+    h+="<div class='search-hits'>"+msg.searchHits.map(function(hit){
+      return "<button class='search-hit' data-search-hit='"+esc(hit.kind)+":"+
+        esc(hit.id)+(hit.mode?":"+esc(hit.mode):"")+"'>"+ICON.search+"<span><span class='ttl'>"+esc(hit.title)+
+        "</span>"+(hit.snippet?"<span class='meta'>"+esc(hit.snippet)+"</span>":"")+
+        "</span></button>";
+    }).join("")+"</div>";
+  }
   if(msg.studioRef){
     var item=studioItem(msg.studioRef.mode,msg.studioRef.itemId);
     if(item)h+="<button class='studio-card' data-open-studio-item='"+msg.studioRef.mode+":"+msg.studioRef.itemId+"'>"+
@@ -1142,7 +1198,16 @@ function renderChat(view){
     b.onclick=function(){expandedSubtasks[b.dataset.subtask]=!expandedSubtasks[b.dataset.subtask];renderView();};
   });
   view.querySelectorAll("[data-transcript]").forEach(function(b){
-    b.onclick=function(){expandedSubtasks[b.dataset.transcript]=!expandedSubtasks[b.dataset.transcript];renderView();};
+    b.onclick=function(){
+      var id=b.dataset.transcript;
+      expandedSubtasks[id]=!expandedSubtasks[id];renderView();
+      if(expandedSubtasks[id])setTimeout(function(){
+        var card=document.querySelector("[data-transcript='"+id+"']");
+        var wrap=card&&card.closest(".transcript-card");
+        if(wrap&&wrap.scrollIntoView)
+          wrap.scrollIntoView({block:"nearest",behavior:"smooth"});
+      },30);
+    };
   });
   view.querySelectorAll("[data-retry]").forEach(function(b){
     b.onclick=function(){
@@ -1165,6 +1230,23 @@ function renderChat(view){
       if(m&&m.transcript)copyText(m.transcript.turns.map(function(x){
         return x.speaker+" ("+fmtClock(x.atSec)+"): "+x.text;
       }).join("\\n"),"Transkrip disalin");
+    };
+  });
+  view.querySelectorAll("[data-search-hit]").forEach(function(b){
+    b.onclick=function(){
+      var p=b.dataset.searchHit.split(":");
+      if(p[0]==="thread")executeWorkspaceAction(
+        {action:"open_thread",actor:"user",params:{threadId:p[1]}});
+      else if(p[0]==="task"){selectedTaskId=p[1];selectedStepId=null;
+        taskFilter="semua";setView("tugas");}
+      else if(p[0]==="studio"){
+        var mode=p[2];
+        if(!mode){ /* hits saved before mode was recorded: infer type */
+          mode=studioItem("slides",p[1])?"slides":
+            (studioItem("visual",p[1])?"visual":"doc");
+        }
+        openStudio(mode,p[1]);
+      }
     };
   });
   view.querySelectorAll("[data-open-studio]").forEach(function(b){
@@ -1640,6 +1722,8 @@ function replyWithPlan(thread,prompt){
               msg.text=(msg.text?msg.text+"\\n\\n":"")+
                 (result.ok?"✓ ":"")+result.summary;
             }
+            if(act.action==="search_workspace"&&result.data&&result.data.hits)
+              msg.searchHits=result.data.hits;
             finishGenerating(msg.id);save();render();updateComposerButtons();
             scrollChatBottom();
           });
@@ -1731,6 +1815,17 @@ function handleCommand(thread,text){
        "). Topik terakhir: "+(msgs[msgs.length-1].text||"transkrip panggilan").slice(0,90);
     thread.messages.push({id:uid("m"),role:"luma",ts:Date.now(),text:summary});
     thread.updatedAt=Date.now();save();render();scrollChatBottom();
+    return true;
+  }
+  var cari=trimmed.match(/^(?:cari|search)(?: thread)?\\s+(.+)$/i);
+  if(cari){
+    executeWorkspaceAction({action:"search_workspace",actor:"user",
+      params:{query:cari[1].trim()}}).then(function(result){
+      thread.messages.push({id:uid("m"),role:"luma",ts:Date.now(),
+        text:result.summary||"Pencarian selesai.",
+        searchHits:(result.data&&result.data.hits)||[]});
+      thread.updatedAt=Date.now();save();render();scrollChatBottom();
+    });
     return true;
   }
   var navThread=trimmed.match(/^buka thread\\s+(.+)$/i);
@@ -3232,6 +3327,13 @@ function refreshLiveAgents(){
   }).catch(function(){});
 }
 function stopLiveAgent(agentId){
+  /* Optimistic: badge counts active only, drop immediately. */
+  var a=liveAgents[agentId];
+  if(a){a.status="dihentikan";
+    var tk=a.taskId?state.tasks.filter(function(x){return x.id===a.taskId;})[0]:null;
+    if(tk&&tk.steps[0])tk.steps[0].status="dihentikan";
+    save();}
+  renderView();renderTopbar();
   fetch("/api/agent/"+agentId+"/stop",{method:"POST"})
   .then(function(){toast("Menghentikan agen…");refreshLiveAgents();})
   .catch(function(){toast("Gagal menghentikan agen");});
@@ -3365,6 +3467,7 @@ function init(){
   });
   window.addEventListener("resize",function(){renderSidebar();});
   wireComposer();
+  trackComposerHeight();
   wireOrb();
   wireCallWindow();
   wireLogin();

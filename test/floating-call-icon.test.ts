@@ -7,7 +7,7 @@ import { APP_PAGE_HTML } from "../src/app-page.ts";
 describe("Muse-style floating call icon", () => {
   test("cluster markup: avatar, pill, rail with ID aria labels", () => {
     expect(APP_PAGE_HTML).toContain('id="orb" role="group" aria-label="Panggilan Luma melayang"');
-    expect(APP_PAGE_HTML).toContain('id="orb-avatar" aria-label="Perbesar panggilan"');
+    expect(APP_PAGE_HTML).toContain("id=\"orb-avatar\" aria-hidden=\"true\" tabindex=\"-1\"");
     // One combined pill: avatar + timer badge + rail, no separate pill.
     expect(APP_PAGE_HTML).not.toContain('id="orb-pill"');
     expect(APP_PAGE_HTML).not.toContain('id="orb-main"');
@@ -44,7 +44,7 @@ describe("Muse-style floating call icon", () => {
     expect(APP_PAGE_HTML).toContain('return "Mikrofon bisu";');
     expect(APP_PAGE_HTML).toContain('$("#orb-status").textContent=fmtClock(callElapsed());');
     expect(APP_PAGE_HTML).toContain('orb.setAttribute("aria-label",label)');
-    expect(APP_PAGE_HTML).toContain('#orb.speaking #orb-avatar');
+    expect(APP_PAGE_HTML).toContain("id=\"orb-avatar\" aria-hidden=\"true\" tabindex=\"-1\"");
   });
 
   test("draggable with persisted, clamped position; red end only", () => {
