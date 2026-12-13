@@ -12,15 +12,21 @@ const ORIGIN = "https://luma.example";
 const servers: RelayServer[] = [];
 
 function startServer(
-  opts: { password?: string; agentMaxConcurrent?: number } = {},
+  opts: {
+    password?: string;
+    agentMaxConcurrent?: number;
+    gateDisabled?: boolean;
+    log?: (line: string) => void;
+  } = {},
 ): RelayServer {
   const server = createRelayServer({
     port: 0,
     hostname: "127.0.0.1",
     allowedOrigins: ORIGIN,
     upstream: new MockUpstreamConnector(),
-    log: () => {},
+    log: opts.log ?? (() => {}),
     accessPassword: opts.password,
+    gateDisabled: opts.gateDisabled,
     agentRunner: "mock",
     agentMaxConcurrent: opts.agentMaxConcurrent,
   });

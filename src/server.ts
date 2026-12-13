@@ -49,8 +49,15 @@ export interface RelayServerOptions {
   /** Injectable logger (session counts only — never transcript/keys). */
   log?: (line: string) => void;
   /** Access-gate password; default env LUMA_ACCESS_PASSWORD. Unset =
-   * gate disabled (healthz gate:"not_configured"), agent spawn off. */
+   * FAIL-CLOSED deny (healthz gate:"not_configured") unless
+   * gateDisabled / env LUMA_GATE_DISABLED=1 (local dev only). */
   accessPassword?: string;
+  /** Explicit dev-only gate bypass; default env LUMA_GATE_DISABLED=1.
+   * Honored only on loopback bind AND NODE_ENV=development/test
+   * (both required); ignored (fail-closed + warning) otherwise. */
+  gateDisabled?: boolean;
+  /** NODE_ENV override for the gate-disable scope check (tests). */
+  nodeEnv?: string;
   /** Agent runner override ("pi" | "mock"); default env AGENT_RUNNER. */
   agentRunner?: string;
   /** Parallel Pi agents; default env AGENT_MAX_CONCURRENT or 4. */
@@ -115,6 +122,13 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
   const gate = createAuthGate(
     options.accessPassword ?? process.env.LUMA_ACCESS_PASSWORD,
     log,
+    {
+      disabled:
+        options.gateDisabled ??
+        process.env.LUMA_GATE_DISABLED === "1",
+      host: options.hostname ?? process.env.HOST ?? "127.0.0.1",
+      nodeEnv: options.nodeEnv ?? process.env.NODE_ENV,
+    },
   );
   const agents = new AgentManager({
     log,
@@ -447,7 +461,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
           upstream: options.upstream.name,
           brain: process.env.NINEROUTER_API_KEY ? "configured" : "not_configured",
           brainModel: process.env.BRAIN_MODEL ?? "glm/glm-5.3-flash",
-          gate: gate.configured ? "configured" : "not_configured",
+          gate: gate.state,
           agentsActive: agents.activeCount,
           agentsQueued: agents.queuedCount,
           agentsMaxConcurrent: agents.maxConcurrent,

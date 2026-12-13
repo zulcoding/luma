@@ -173,7 +173,11 @@ class ToolUpstream implements UpstreamConnector {
   }
 }
 
-function startServer(upstream: ToolUpstream, password?: string) {
+function startServer(
+  upstream: ToolUpstream,
+  password?: string,
+  opts: { failClosed?: boolean } = {},
+) {
   const server = createRelayServer({
     port: 0,
     hostname: "127.0.0.1",
@@ -181,6 +185,10 @@ function startServer(upstream: ToolUpstream, password?: string) {
     upstream,
     log: () => {},
     accessPassword: password,
+    // Ungated test servers opt in explicitly (P1-01 fail-closed);
+    // failClosed exercises the missing-password deny path.
+    gateDisabled: !password && !opts.failClosed,
+    nodeEnv: "test",
     agentRunner: "mock",
   });
   servers.push(server);
@@ -505,25 +513,16 @@ describe("voice tool calls via server (mock Pi)", () => {
     }
   });
 
-  test("spawn_agent refused when gate not configured", async () => {
+  test("fail-closed: no password denies WS entirely (P1-01)", async () => {
     const upstream = new ToolUpstream();
-    const server = startServer(upstream); // no password -> gate off
-    const client = await connectClient(server.port);
-    try {
-      await startSession(client);
-      const result = await upstream.call("spawn_agent", {
-        task: "Tugas suara",
-        brief: "Kerjakan",
-      });
-      expect(result.status).toBe("gagal");
-      expect(String(result.pesan)).toContain("Gerbang akses");
-      await Bun.sleep(150);
-      expect(
-        client.messages.some((m) => m.type === "agent.started"),
-      ).toBe(false);
-    } finally {
-      client.close();
-    }
+    const server = startServer(upstream, undefined, { failClosed: true });
+    // Stronger than the old spawn refusal: the voice socket itself
+    // is rejected, so spawn_agent can never be reached ungated.
+    await expect(connectClient(server.port)).rejects.toThrow();
+    const health = await (
+      await fetch(`http://127.0.0.1:${server.port}/healthz`)
+    ).json();
+    expect(health.gate).toBe("not_configured");
   });
 
   test("unknown tool + empty title fail in Indonesian, no crash", async () => {

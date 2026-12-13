@@ -25,10 +25,52 @@
  * timeout kills the whole process group. Task dir wiped on finish;
  * output files collected first (regular files in work/, symlink /
  * traversal rejected, max 5 x 32 KiB).
+ *
+ * Tool hardening (P1-02): Pi runs with --tools read,write,edit
+ * allowlist (verified supported by pinned pi 0.73.1) — NO bash.
+ * Host paths are stripped from brief/snapshot before prompting.
+ *
+ * OS isolation (probed once at first spawn; FAIL-CLOSED by
+ * default, AGENT_REQUIRE_ISOLATION=1):
+ *  1. unshare mount+pid namespace when the kernel/container allows
+ *     it: only work/ (cwd) and home/ are bind-mounted into a fresh
+ *     private tmpfs /tmp, /app + /home + /root are hidden under
+ *     tmpfs, /proc is remounted for the pid namespace (tmpfs if
+ *     that is masked), system dirs are bind-remounted read-only,
+ *     then setpriv drops all capabilities + no-new-privs before
+ *     exec'ing Pi. Network namespace is NOT unshared: Pi needs
+ *     9Router. Non-root parent uses a user namespace mapping the
+ *     container user to inner root for mount setup (caps dropped
+ *     before Pi runs, so Pi cannot remount/unhide); root parent
+ *     additionally setuids to nobody (65534) inside.
+ *  2. Fallback when unshare is unavailable (e.g. Docker default
+ *     seccomp / nested-userns restrictions — verified locally that
+ *     unprivileged uid_map writes can be denied): root parent
+ *     spawns Pi directly as nobody uid/gid with task dirs chowned
+ *     (that still counts as isolation). Non-root parent
+ *     (production container user "bun") cannot setuid, so the
+ *     only fallback is same-user ("current-user", degraded):
+ *     spawn is REFUSED (fail-closed) unless the operator
+ *     explicitly opts in with LUMA_AGENT_ALLOW_DEGRADED=1 (or
+ *     AGENT_REQUIRE_ISOLATION=0). docker-compose.yml carries that
+ *     opt-in explicitly with a warning; remove it to fail closed
+ *     in production (Pi spawns then fail until unshare works).
+ *  Container mitigations always apply: non-root, read-only rootfs,
+ *  tmpfs /tmp, cap_drop ALL, no-new-privileges, no host mounts,
+ *  env allowlist. RESIDUAL RISK in fallback mode: read/write/edit
+ *  can reach absolute paths readable by the container user.
+ *  Treat Pi output as untrusted; destructive workspace actions
+ *  still need user confirm.
  */
 
-import { spawn, type ChildProcess } from "node:child_process";
 import {
+  spawn,
+  spawnSync,
+  type ChildProcess,
+} from "node:child_process";
+import {
+  chmodSync,
+  chownSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -38,7 +80,225 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+
+/** Pi tool allowlist: file tools only, never bash/shell (P1-02). */
+export const PI_TOOL_ALLOWLIST = "read,write,edit";
+
+/** Strip host filesystem paths from text sent to Pi (P1-02). */
+export function stripHostPaths(text: string): string {
+  return text
+    .replace(
+      /(?:\/(?:home|root|tmp|var|etc|usr|opt|proc|sys|mnt|srv|Users))(?:\/[\w.@%+=:,~-]+)+/g,
+      "[path]",
+    )
+    .replace(/~\/[\w.@%+=:,~/-]*/g, "[path]")
+    .replace(/[A-Za-z]:\\[\w.@%+=:,~\\-]+/g, "[path]");
+}
 import { randomUUID } from "node:crypto";
+
+/** nobody uid/gid used for Pi when the parent can drop privileges. */
+export const PI_NOBODY_UID = 65534;
+export const PI_NOBODY_GID = 65534;
+
+export type PiIsolationMode =
+  | "unshare-root"
+  | "unshare-user"
+  | "uid-drop"
+  | "current-user";
+
+export interface PiSpawnPlan {
+  mode: PiIsolationMode;
+  command: string;
+  args: string[];
+  uid?: number;
+  gid?: number;
+}
+
+/**
+ * Env allowlist for Pi: PATH, per-task HOME/XDG/TMPDIR, brain
+ * endpoint/model, and the 9Router key. Never GEMINI_API_KEY or
+ * LUMA_ACCESS_PASSWORD, whatever the parent env holds.
+ */
+export function buildPiEnv(input: {
+  home: string;
+  tmp: string;
+  baseUrl: string;
+  model: string;
+  path?: string;
+  nineRouterKey?: string;
+}): Record<string, string> {
+  const env: Record<string, string> = {
+    PATH: input.path ?? "/usr/local/bin:/usr/bin:/bin",
+    HOME: input.home,
+    XDG_CONFIG_HOME: join(input.home, ".config"),
+    XDG_CACHE_HOME: join(input.home, ".cache"),
+    TMPDIR: input.tmp,
+    BRAIN_BASE_URL: input.baseUrl,
+    BRAIN_MODEL: input.model,
+  };
+  if (input.nineRouterKey) env.NINEROUTER_API_KEY = input.nineRouterKey;
+  return env;
+}
+
+/**
+ * In-namespace setup (positional: work home piBin piArgs...).
+ * Binds only work+home into a private tmpfs /tmp, hides app/home/
+ * root, remounts proc for the pid ns, system dirs read-only, then
+ * drops capabilities. Every mount is best-effort; if the binds
+ * fail Pi still runs in the pid/mount namespace with cap drop.
+ * No network namespace: Pi must reach 9Router.
+ */
+export const PI_ISOLATION_SCRIPT = [
+  'work=$1; home=$2; pi=$3; shift 3',
+  "mount --make-rprivate / 2>/dev/null",
+  'if mount --bind "$work" /mnt 2>/dev/null && ' +
+    'mount --bind "$home" /media 2>/dev/null; then',
+  // mode=755 so nobody (root mode) can traverse to its 0700 binds;
+  // the tmpfs itself is private to this mount namespace.
+  "mount -t tmpfs -o mode=755 tmpfs /tmp 2>/dev/null",
+  "mkdir -p /tmp/work /tmp/home /tmp/tmp",
+  "chmod 700 /tmp/tmp 2>/dev/null; " +
+    `chown ${PI_NOBODY_UID}:${PI_NOBODY_GID} /tmp/tmp 2>/dev/null`,
+  "mount --bind /mnt /tmp/work 2>/dev/null",
+  "mount --bind /media /tmp/home 2>/dev/null",
+  "mount -t tmpfs tmpfs /app 2>/dev/null",
+  "mount -t tmpfs tmpfs /home 2>/dev/null",
+  "mount -t tmpfs tmpfs /root 2>/dev/null",
+  "mount -t proc proc /proc 2>/dev/null || " +
+    "mount -t tmpfs tmpfs /proc 2>/dev/null",
+  'for d in /usr /etc /var /opt /sys; do mount --bind "$d" "$d" ' +
+    '2>/dev/null; mount -o remount,ro,bind "$d" 2>/dev/null; done',
+  "HOME=/tmp/home; XDG_CONFIG_HOME=/tmp/home/.config; " +
+    "XDG_CACHE_HOME=/tmp/home/.cache; TMPDIR=/tmp/tmp",
+  "export HOME XDG_CONFIG_HOME XDG_CACHE_HOME TMPDIR",
+  'cd /tmp/work 2>/dev/null || cd "$work"',
+  "else",
+  'cd "$work"',
+  "fi",
+].join("\n");
+
+/**
+ * Pure spawn-plan builder (unit-tested). unshareMode is the probed
+ * capability: "root" (parent uid 0, mount+pid ns, setuid nobody
+ * inside), "user" (user+mount+pid ns, inner root = container user,
+ * caps dropped), or null (unavailable: uid-drop if root, else
+ * current user).
+ */
+export function buildPiSpawnPlan(input: {
+  piBin: string;
+  piArgs: string[];
+  work: string;
+  home: string;
+  currentUid: number;
+  unshareMode: "root" | "user" | null;
+}): PiSpawnPlan {
+  const { piBin, piArgs, work, home, currentUid, unshareMode } = input;
+  if (unshareMode) {
+    const drop =
+      unshareMode === "root"
+        ? ` --reuid=${PI_NOBODY_UID} --regid=${PI_NOBODY_GID} --clear-groups`
+        : "";
+    const script =
+      PI_ISOLATION_SCRIPT +
+      `\nexec setpriv --bounding-set=-all --inh-caps=-all ` +
+      `--no-new-privs${drop} "$pi" "$@"`;
+    const nsArgs =
+      unshareMode === "root"
+        ? ["--mount", "--pid", "--fork"]
+        : ["--user", "--map-root-user", "--mount", "--pid", "--fork"];
+    return {
+      mode: unshareMode === "root" ? "unshare-root" : "unshare-user",
+      command: "unshare",
+      args: [...nsArgs, "/bin/sh", "-c", script, "luma-pi", work, home, piBin, ...piArgs],
+    };
+  }
+  if (currentUid === 0) {
+    return {
+      mode: "uid-drop",
+      command: piBin,
+      args: piArgs,
+      uid: PI_NOBODY_UID,
+      gid: PI_NOBODY_GID,
+    };
+  }
+  return { mode: "current-user", command: piBin, args: piArgs };
+}
+
+/**
+ * Fail-closed isolation policy. Namespace modes and the nobody
+ * uid-drop count as isolation; "current-user" (same uid as the
+ * relay, no namespace) is degraded and allowed only on explicit
+ * operator opt-in. Defaults: require isolation, no degraded.
+ */
+export function piIsolationAllowed(
+  mode: PiIsolationMode,
+  opts: { requireIsolation?: boolean; allowDegraded?: boolean } = {},
+): boolean {
+  if (mode !== "current-user") return true;
+  const requireIsolation = opts.requireIsolation ?? true;
+  if (!requireIsolation) return true;
+  return opts.allowDegraded === true;
+}
+
+/** Env parsing for the isolation policy (unit-tested). */
+export function piIsolationPolicyFromEnv(
+  env: Record<string, string | undefined>,
+): { requireIsolation: boolean; allowDegraded: boolean } {
+  return {
+    // Default true; only explicit 0/false/no disables the requirement.
+    requireIsolation: !/^(0|false|no)$/i.test(
+      (env.AGENT_REQUIRE_ISOLATION ?? "").trim(),
+    ),
+    // Default false; only explicit 1/true/yes opts into degraded.
+    allowDegraded: /^(1|true|yes)$/i.test(
+      (env.LUMA_AGENT_ALLOW_DEGRADED ?? "").trim(),
+    ),
+  };
+}
+
+let isolationProbe: { uid: number; mode: "root" | "user" | null } | null =
+  null;
+
+/**
+ * Probe unshare+setpriv capability once per uid. Verified locally:
+ * root mount+pid ns + cap-drop works; unprivileged user-namespace
+ * uid_map writes may be denied (nested container / seccomp), in
+ * which case the fallback plan applies. Never throws.
+ */
+export function probePiIsolation(
+  currentUid: number,
+): "root" | "user" | null {
+  if (isolationProbe && isolationProbe.uid === currentUid) {
+    return isolationProbe.mode;
+  }
+  let mode: "root" | "user" | null = null;
+  try {
+    const nsArgs =
+      currentUid === 0
+        ? ["--mount", "--pid", "--fork"]
+        : ["--user", "--map-root-user", "--mount", "--pid", "--fork"];
+    const drop =
+      currentUid === 0
+        ? [`--reuid=${PI_NOBODY_UID}`, `--regid=${PI_NOBODY_GID}`, "--clear-groups"]
+        : [];
+    const res = spawnSync(
+      "unshare",
+      [
+        ...nsArgs,
+        "setpriv",
+        "--bounding-set=-all",
+        "--inh-caps=-all",
+        "--no-new-privs",
+        ...drop,
+        "true",
+      ],
+      { timeout: 5000, stdio: "ignore" },
+    );
+    if (res.status === 0) mode = currentUid === 0 ? "root" : "user";
+  } catch {}
+  isolationProbe = { uid: currentUid, mode };
+  return mode;
+}
 
 export type AgentStatus =
   | "antre"
@@ -110,6 +370,10 @@ export interface AgentManagerOptions {
   maxQueued?: number;
   maxRuntimeMs?: number;
   actionWaitMs?: number;
+  /** Fail-closed Pi OS isolation (default env AGENT_REQUIRE_ISOLATION, true). */
+  requireIsolation?: boolean;
+  /** Explicit degraded same-user opt-in (default env LUMA_AGENT_ALLOW_DEGRADED). */
+  allowDegraded?: boolean;
 }
 
 const LOG_TAIL_CAP = 64 * 1024;
@@ -124,6 +388,8 @@ export class AgentManager {
   readonly #maxQueued: number;
   readonly #maxRuntimeMs: number;
   readonly #actionWaitMs: number;
+  readonly #requireIsolation: boolean;
+  readonly #allowDegraded: boolean;
   readonly #agents = new Map<string, AgentRecord>();
   readonly #queue: string[] = [];
   readonly #spawnKeys = new Map<string, { agentId: string; at: number }>();
@@ -145,6 +411,9 @@ export class AgentManager {
     );
     this.#maxRuntimeMs = options.maxRuntimeMs ?? 600_000;
     this.#actionWaitMs = options.actionWaitMs ?? 60_000;
+    const policy = piIsolationPolicyFromEnv(process.env);
+    this.#requireIsolation = options.requireIsolation ?? policy.requireIsolation;
+    this.#allowDegraded = options.allowDegraded ?? policy.allowDegraded;
   }
 
   /** Agents actually running (berjalan). Queued agents are separate. */
@@ -414,7 +683,12 @@ export class AgentManager {
     const home = join(a.dir, "home");
     const tmp = join(a.dir, "tmp");
     const work = join(a.dir, "work");
-    for (const d of [home, tmp, work]) mkdirSync(d, { recursive: true });
+    for (const d of [a.dir, home, tmp, work]) {
+      mkdirSync(d, { recursive: true });
+      try {
+        chmodSync(d, 0o700); // private per-task dirs
+      } catch {}
+    }
 
     const baseUrl = process.env.BRAIN_BASE_URL ?? "http://9router:20128/v1";
     const model = process.env.BRAIN_MODEL ?? "glm/glm-5.3-flash";
@@ -439,18 +713,14 @@ export class AgentManager {
       }),
     );
 
-    const env: Record<string, string> = {
-      PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
-      HOME: home,
-      XDG_CONFIG_HOME: join(home, ".config"),
-      XDG_CACHE_HOME: join(home, ".cache"),
-      TMPDIR: tmp,
-      BRAIN_BASE_URL: baseUrl,
-      BRAIN_MODEL: model,
-    };
-    if (process.env.NINEROUTER_API_KEY) {
-      env.NINEROUTER_API_KEY = process.env.NINEROUTER_API_KEY;
-    }
+    const env = buildPiEnv({
+      home,
+      tmp,
+      baseUrl,
+      model,
+      path: process.env.PATH,
+      nineRouterKey: process.env.NINEROUTER_API_KEY,
+    });
 
     let command: string;
     let args: string[];
@@ -464,8 +734,11 @@ export class AgentManager {
         "--provider", "9router",
         "--model", model,
         "--no-session",
+        "--tools", PI_TOOL_ALLOWLIST,
         "--no-extensions",
         "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
         "--no-context-files",
         "--append-system-prompt",
         "Kamu agen eksekutor Luma. Kerjakan tugas di direktori kerja saat ini. " +
@@ -480,16 +753,70 @@ export class AgentManager {
       ];
     }
 
-    const child = spawn(command, args, {
+    // OS isolation for real Pi (mock runner is local-only, plain).
+    let plan: PiSpawnPlan = { mode: "current-user", command, args };
+    if (this.#runner !== "mock") {
+      const currentUid =
+        typeof process.getuid === "function" ? process.getuid() : -1;
+      plan = buildPiSpawnPlan({
+        piBin: command,
+        piArgs: args,
+        work,
+        home,
+        currentUid,
+        unshareMode: probePiIsolation(currentUid),
+      });
+      if (
+        !piIsolationAllowed(plan.mode, {
+          requireIsolation: this.#requireIsolation,
+          allowDegraded: this.#allowDegraded,
+        })
+      ) {
+        // Fail-closed: no namespace, no nobody-drop, no explicit
+        // operator opt-in — refuse instead of running Pi as the
+        // relay user. #pumpQueue turns this into status gagal.
+        throw new Error(
+          "isolasi_os_tidak_tersedia: namespace unshare tidak " +
+            "tersedia dan proses non-root tidak bisa drop ke nobody; " +
+            "spawn Pi ditolak (fail-closed). Atur " +
+            "LUMA_AGENT_ALLOW_DEGRADED=1 hanya bila operator sadar " +
+            "menerima mode degradasi same-user.",
+        );
+      }
+      if (plan.mode === "current-user") {
+        this.#log(
+          `[agent] PERINGATAN: Pi berjalan DEGRADED same-user ` +
+            `(tanpa namespace/nobody-drop) task=${a.task} — ` +
+            `opt-in operator LUMA_AGENT_ALLOW_DEGRADED/AGENT_REQUIRE_ISOLATION=0`,
+        );
+      }
+      if (currentUid === 0) {
+        // Pi runs as nobody (uid-drop or inside unshare-root):
+        // hand it the private task tree, nothing else.
+        for (const d of [a.dir, home, tmp, work, piDir]) {
+          try {
+            chownSync(d, PI_NOBODY_UID, PI_NOBODY_GID);
+          } catch {}
+        }
+        try {
+          chownSync(join(piDir, "models.json"), PI_NOBODY_UID, PI_NOBODY_GID);
+        } catch {}
+      }
+    }
+    const child = spawn(plan.command, plan.args, {
       cwd: work,
       env,
       detached: true, // own process group; Stop kills -pid
       stdio: ["pipe", "pipe", "pipe"],
+      ...(plan.uid !== undefined ? { uid: plan.uid, gid: plan.gid } : {}),
     });
     a.child = child;
     a.status = "berjalan";
     this.#emit(a, { type: "status", status: a.status });
-    this.#log(`[agent] ${a.id} started runner=${this.#runner} task=${a.task}`);
+    this.#log(
+      `[agent] ${a.id} started runner=${this.#runner} ` +
+        `isolation=${plan.mode} task=${a.task}`,
+    );
 
     a.timeoutTimer = setTimeout(() => {
       this.#appendLog(a, "[agent] batas waktu tercapai, menghentikan");
@@ -535,18 +862,20 @@ export class AgentManager {
       else this.#finish(a, "gagal", undefined, `exit_${code ?? "signal"}`);
     });
 
-    const prompt =
+    const prompt = stripHostPaths(
       brief.slice(0, 4000) +
-      (snapshot
-        ? `\n\nSnapshot workspace Luma (indeks ringkas): ${JSON.stringify(snapshot).slice(0, 6000)}`
-        : "");
+        (snapshot
+          ? `\n\nSnapshot workspace Luma (indeks ringkas): ${JSON.stringify(snapshot).slice(0, 6000)}`
+          : ""),
+    );
     this.#sendPrompt(a, prompt);
   }
 
   #sendPrompt(a: AgentRecord, message: string) {
     try {
       a.child?.stdin?.write(
-        JSON.stringify({ type: "prompt", message }) + "\n",
+        JSON.stringify({ type: "prompt", message: stripHostPaths(message) }) +
+          "\n",
       );
     } catch {}
   }

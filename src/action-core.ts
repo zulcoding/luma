@@ -258,16 +258,270 @@ function lumaActSnapshot(state){
     threads:state.threads,tasks:state.tasks,studio:state.studio,
     prefs:state.prefs});
 }
-function lumaActRestore(state,snap){
+/* Guarded undo (P1-03): undo = {before, after} snapshots. Only
+   entities the action actually changed are restored, and only if
+   their current revision/content still equals the after-state.
+   If the user edited an entity since, it is SKIPPED (user value
+   kept) and reported in skipped[] so the client can toast a
+   conflict instead of silently overwriting newer work. Entities
+   the action did not touch are never restored, so unrelated
+   changes made after the action survive undo. Restored entities
+   carry before-content (incl. updatedAt) but rev/_fieldRev are
+   advanced MONOTONICALLY beyond every prior revision (before,
+   after, current): undo is a new revision, never a rewind, so
+   stale baseRevision actors still conflict instead of matching
+   a recycled rev.
+   Dependency guard (no orphans): a created entity is NOT removed
+   while anything that survives undo still references it (thread
+   -> group/space, group -> space, prefs -> thread/space) — e.g.
+   undoing create_group after the user filed a thread in it, or
+   undoing move_thread into auto-created space+group when the
+   edited thread is skipped. Keeping a child can in turn keep
+   its parent (fixpoint). A restore whose parent no longer exists
+   after undo is skipped instead of orphaning the entity, and a
+   final integrity sweep repairs any remaining dangling refs.
+   Legacy plain snapshots (no before/after) restore wholesale for
+   compat, with the same integrity sweep. */
+function lumaActUndoCollections(){
+  return [["spaces",function(s){return s.spaces;}],
+    ["groups",function(s){return s.groups;}],
+    ["threads",function(s){return s.threads;}],
+    ["tasks",function(s){return s.tasks;}],
+    ["studio.docs",function(s){return s.studio?s.studio.docs:null;}],
+    ["studio.decks",function(s){return s.studio?s.studio.decks:null;}],
+    ["studio.visuals",function(s){return s.studio?s.studio.visuals:null;}]];
+}
+function lumaActSameEntity(a,b){
+  if(!a||!b)return a===b;
+  if(typeof a.rev==="number"&&typeof b.rev==="number"&&a.rev!==b.rev)
+    return false;
+  return JSON.stringify(a)===JSON.stringify(b);
+}
+/* Parent references of an entity: [{collection,id}]. */
+function lumaActRefs(name,e){
+  var refs=[];
+  if(!e)return refs;
+  if(name==="threads"){
+    if(e.spaceId)refs.push({collection:"spaces",id:e.spaceId});
+    if(e.groupId)refs.push({collection:"groups",id:e.groupId});
+  }else if(name==="groups"){
+    if(e.spaceId)refs.push({collection:"spaces",id:e.spaceId});
+  }
+  return refs;
+}
+/* Repair dangling refs in-place: thread in missing/mismatched
+   group -> Tanpa grup; thread/group in missing space -> first
+   space; prefs pointing at missing thread/space -> fallback.
+   Rev/fieldRev are touched for entity repairs so conflict
+   detection sees the change. Returns repaired labels. */
+function lumaActIntegrity(state){
+  var repaired=[];
+  var spaces=state.spaces||[],groups=state.groups||[],
+    threads=state.threads||[];
+  function has(list,id){return list.some(function(e){return e.id===id;});}
+  groups.forEach(function(g){
+    if(g.spaceId&&!has(spaces,g.spaceId)&&spaces.length){
+      g.spaceId=spaces[0].id;lumaActTouch(g,["spaceId"]);
+      repaired.push("integrity:groups:"+g.id);
+    }
+  });
+  threads.forEach(function(t){
+    var fields=[];
+    if(t.spaceId&&!has(spaces,t.spaceId)&&spaces.length){
+      t.spaceId=spaces[0].id;fields.push("spaceId");
+    }
+    if(t.groupId){
+      var g=groups.filter(function(x){return x.id===t.groupId;})[0];
+      if(!g||g.spaceId!==t.spaceId){t.groupId=null;fields.push("groupId");}
+    }
+    if(fields.length){
+      lumaActTouch(t,fields);repaired.push("integrity:threads:"+t.id);
+    }
+  });
+  if(state.prefs){
+    if(state.prefs.activeSpaceId&&!has(spaces,state.prefs.activeSpaceId))
+      state.prefs.activeSpaceId=spaces.length?spaces[0].id:null;
+    if(state.prefs.activeThreadId&&
+        !has(threads,state.prefs.activeThreadId)){
+      var inSpace=threads.filter(function(t){
+        return t.spaceId===state.prefs.activeSpaceId;});
+      state.prefs.activeThreadId=inSpace.length?inSpace[0].id:
+        (threads.length?threads[0].id:null);
+    }
+  }
+  return repaired;
+}
+/* Advance restored rev/_fieldRev beyond all priors. next =
+   max(rev and _fieldRev values across before/after/current)+1;
+   every known field is stamped at next. Entities with no rev
+   anywhere are left untouched. */
+function lumaActAdvanceRev(restored,priors){
+  var maxRev=-1,fields={};
+  (priors||[]).forEach(function(e){
+    if(!e)return;
+    if(typeof e.rev==="number"&&e.rev>maxRev)maxRev=e.rev;
+    var fr=e._fieldRev;
+    if(fr&&typeof fr==="object")Object.keys(fr).forEach(function(f){
+      fields[f]=1;
+      if(typeof fr[f]==="number"&&fr[f]>maxRev)maxRev=fr[f];
+    });
+  });
+  if(maxRev<0)return restored;
+  var next=maxRev+1;
+  restored.rev=next;
+  if(!restored._fieldRev||typeof restored._fieldRev!=="object")
+    restored._fieldRev={};
+  Object.keys(restored._fieldRev).forEach(function(f){fields[f]=1;});
+  Object.keys(fields).forEach(function(f){
+    restored._fieldRev[f]=next;});
+  return restored;
+}
+function lumaActRestore(state,undo){
   var ledger=state.actionLedger;
-  state.spaces=lumaActClone(snap.spaces);
-  state.groups=lumaActClone(snap.groups);
-  state.threads=lumaActClone(snap.threads);
-  state.tasks=lumaActClone(snap.tasks);
-  state.studio=lumaActClone(snap.studio);
-  state.prefs=lumaActClone(snap.prefs);
+  if(!undo||!undo.before||!undo.after){
+    var snap=undo||{};
+    var curById={};
+    lumaActUndoCollections().forEach(function(pair){
+      var list=pair[1](state)||[];
+      list.forEach(function(e){if(e&&e.id)curById[pair[0]+":"+e.id]=e;});
+    });
+    state.spaces=lumaActClone(snap.spaces);
+    state.groups=lumaActClone(snap.groups);
+    state.threads=lumaActClone(snap.threads);
+    state.tasks=lumaActClone(snap.tasks);
+    state.studio=lumaActClone(snap.studio);
+    state.prefs=lumaActClone(snap.prefs);
+    lumaActUndoCollections().forEach(function(pair){
+      var list=pair[1](state)||[];
+      list.forEach(function(e){
+        if(e&&e.id)lumaActAdvanceRev(e,
+          [e,curById[pair[0]+":"+e.id]]);
+      });
+    });
+    lumaActIntegrity(state);
+    state.actionLedger=ledger;
+    return{restored:["*"],skipped:[]};
+  }
+  var before=undo.before,after=undo.after;
+  var restored=[],skipped=[];
+  /* Phase 1: plan per changed entity. decision: remove (created
+     by action, unchanged), restore (modified/deleted, unchanged),
+     skip (edited since / already gone / recreated). */
+  var plan=[];
+  lumaActUndoCollections().forEach(function(pair){
+    var name=pair[0],get=pair[1];
+    var curList=get(state),befList=get(before)||[],aftList=get(after)||[];
+    if(!Array.isArray(curList))return;
+    function byId(list){var m={};list.forEach(function(e){
+      if(e&&e.id)m[e.id]=e;});return m;}
+    var cur=byId(curList),bef=byId(befList),aft=byId(aftList);
+    var ids={};
+    Object.keys(bef).forEach(function(id){ids[id]=1;});
+    Object.keys(aft).forEach(function(id){ids[id]=1;});
+    Object.keys(ids).forEach(function(id){
+      var b=bef[id],a=aft[id],c=cur[id];
+      if(b&&a&&lumaActSameEntity(b,a))return; /* untouched */
+      var entry={name:name,list:curList,id:id,b:b,a:a,c:c,
+        label:name+":"+id,decision:"skip"};
+      if(a&&!b){ /* created by action */
+        if(!c)return; /* already gone: nothing to undo */
+        if(lumaActSameEntity(c,a))entry.decision="remove";
+      }else if(b&&!a){ /* deleted by action */
+        if(!c)entry.decision="restore";
+      }else if(b&&a){ /* modified */
+        if(c&&lumaActSameEntity(c,a))entry.decision="restore";
+      }
+      plan.push(entry);
+    });
+  });
+  /* prefs: no rev; restore only if unchanged since the action. */
+  var prefsChanged=
+    JSON.stringify(before.prefs)!==JSON.stringify(after.prefs);
+  var prefsRestore=prefsChanged&&
+    JSON.stringify(state.prefs)===JSON.stringify(after.prefs);
+  /* Phase 2: dependency fixpoint. Effective referencers are the
+     entities as they will exist after undo: restored entities use
+     their before-version, skipped/untouched use current, removed
+     entities do not count. A removal referenced by a survivor is
+     downgraded to skip; that can keep its own parent alive, so
+     iterate until stable. A restore whose parent will not exist
+     after undo is downgraded to skip (no orphans). */
+  function planEntry(name,id){
+    for(var i=0;i<plan.length;i++)
+      if(plan[i].name===name&&plan[i].id===id)return plan[i];
+    return null;
+  }
+  function existsAfter(name,id){
+    var e=planEntry(name,id);
+    if(e)return e.decision!=="remove"&&(!!e.c||e.decision==="restore");
+    var list=name==="spaces"?state.spaces:
+      name==="groups"?state.groups:state.threads;
+    return (list||[]).some(function(x){return x.id===id;});
+  }
+  function effectiveRefs(){
+    var refs=[];
+    [["spaces",state.spaces],["groups",state.groups],
+     ["threads",state.threads]].forEach(function(pair){
+      (pair[1]||[]).forEach(function(ent){
+        var e=planEntry(pair[0],ent.id);
+        if(e&&e.decision==="remove")return;
+        var version=(e&&e.decision==="restore")?e.b:ent;
+        lumaActRefs(pair[0],version).forEach(function(r){refs.push(r);});
+      });
+    });
+    /* Entities re-added by undo reference their before parents. */
+    plan.forEach(function(e){
+      if(e.decision==="restore"&&!e.c)
+        lumaActRefs(e.name,e.b).forEach(function(r){refs.push(r);});
+    });
+    var prefs=prefsRestore?before.prefs:state.prefs;
+    if(prefs){
+      if(prefs.activeSpaceId)
+        refs.push({collection:"spaces",id:prefs.activeSpaceId});
+      if(prefs.activeThreadId)
+        refs.push({collection:"threads",id:prefs.activeThreadId});
+    }
+    return refs;
+  }
+  var changed=true;
+  while(changed){
+    changed=false;
+    var refs=effectiveRefs();
+    plan.forEach(function(e){
+      if(e.decision==="remove"){
+        var referenced=refs.some(function(r){
+          return r.collection===e.name&&r.id===e.id;});
+        if(referenced){e.decision="skip";changed=true;}
+      }else if(e.decision==="restore"){
+        var orphan=lumaActRefs(e.name,e.b).some(function(r){
+          return !existsAfter(r.collection,r.id);});
+        if(orphan){e.decision="skip";changed=true;}
+      }
+    });
+  }
+  /* Phase 3: apply. Restore = before-content with rev/_fieldRev
+     advanced monotonically beyond before/after/current. */
+  plan.forEach(function(e){
+    if(e.decision==="remove"){
+      var idx=e.list.indexOf(e.c);
+      if(idx>=0)e.list.splice(idx,1);
+      restored.push(e.label);
+    }else if(e.decision==="restore"){
+      var restoredEnt=lumaActAdvanceRev(lumaActClone(e.b),
+        [e.b,e.a,e.c]);
+      if(e.c)e.list[e.list.indexOf(e.c)]=restoredEnt;
+      else e.list.push(restoredEnt);
+      restored.push(e.label);
+    }else skipped.push(e.label);
+  });
+  if(prefsChanged){
+    if(prefsRestore){
+      state.prefs=lumaActClone(before.prefs);restored.push("prefs");
+    }else skipped.push("prefs");
+  }
+  lumaActIntegrity(state).forEach(function(l){restored.push(l);});
   state.actionLedger=ledger;
-  return state;
+  return{restored:restored,skipped:skipped};
 }
 /* Main executor. env: {now, uid, confirmed}. Returns
    {result, tier, impact, undo?, needsConfirm?}. */
@@ -812,7 +1066,7 @@ function lumaActExecute(state,act,env){
   if(!result)fail("invalid","Aksi tidak bisa dijalankan.");
   lumaActRecord(state,result);
   return{result:result,tier:tierInfo.tier,impact:tierInfo.impact,
-    undo:result.ok?undo:null};
+    undo:(result.ok&&undo)?{before:undo,after:lumaActSnapshot(state)}:null};
 }
 `;
 

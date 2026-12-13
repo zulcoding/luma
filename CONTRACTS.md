@@ -30,6 +30,12 @@ Read actions return data (search hits, summary, transcript).
 - `POST /api/logout` clears session. `GET /api/session` -> {ok}.
 - Unauthenticated API call -> 401 {error:"belum_login"}.
   E2E must include unauthenticated rejection test.
+- FAIL-CLOSED (P1-01): missing `LUMA_ACCESS_PASSWORD` denies all
+  guarded routes (healthz gate:"not_configured", login 503, startup
+  warning). `LUMA_GATE_DISABLED=1` opens the gate (healthz
+  gate:"disabled") ONLY on a loopback bind AND with
+  NODE_ENV=development/test (both required); otherwise it is
+  ignored with a startup warning and the gate stays fail-closed.
 
 ## 2. /api/agent (Step 2)
 
@@ -65,6 +71,30 @@ start automatically when a slot frees; Stop works for queued too.
   glm/glm-5.3-flash, key env NINEROUTER_API_KEY only. No other env
   secrets passed (explicit allowlist). Process group kill on
   stop/timeout/error; no zombies.
+- Tool hardening (P1-02): Pi runs `--tools read,write,edit`
+  allowlist (no bash; verified on pinned pi 0.73.1), cwd = per-task
+  tmp work dir only, env allowlist above, host paths stripped from
+  brief/snapshot/action-result prompts.
+- OS isolation (best-effort, probed once): unshare mount+pid
+  namespace when allowed — only work/+home/ bind-mounted into a
+  private tmpfs /tmp, /app+/home+/root hidden, /proc remounted,
+  system dirs read-only, setpriv drops all capabilities +
+  no-new-privs before Pi exec (root parent also setuids nobody
+  65534; non-root parent maps container user to inner root for
+  mount setup, caps dropped before Pi). Network namespace is NOT
+  unshared (Pi needs 9Router). Fallback when unshare is denied
+  (Docker seccomp / nested userns): root parent spawns Pi as
+  nobody uid/gid (still isolation). Non-root container user
+  cannot setuid, so same-user mode is DEGRADED and FAIL-CLOSED
+  by default (AGENT_REQUIRE_ISOLATION=1): spawn refused with
+  isolasi_os_tidak_tersedia unless operator explicitly opts in
+  via LUMA_AGENT_ALLOW_DEGRADED=1 (docker-compose.yml carries
+  that opt-in with a warning; remove it to fail closed in
+  production). RESIDUAL RISK in degraded mode: file tools
+  can reach absolute paths readable by the container user.
+  Containment is also the container: non-root, read-only rootfs,
+  tmpfs, cap_drop ALL, no host mounts. Pi output is untrusted;
+  destructive actions still need user confirmation.
 - Result: Pi final message text (<=8000 chars) + optional files
   (name + text content <=32 KiB each, max 5) for Studio attach.
 
@@ -133,7 +163,13 @@ Safety tiers:
   destructive still requires the card. Denied -> result ok=false
   reason="denied".
 - Non-destructive: execute immediately + undo toast (10s) restoring
-  exact before-state snapshot of affected entities.
+  before-content of affected entities; rev/_fieldRev advance
+  monotonically beyond before/after/current (undo is a new
+  revision, never a rewind to a recycled rev). Guarded:
+  entities edited since are skipped (user value kept), and a
+  created entity is never removed while a surviving thread/group/
+  prefs still references it — undo never leaves orphan
+  group/thread/space references.
 - Read-only: no toast, result returned to actor/thread.
 - Agent mutates only via this handler; no direct state access.
 
@@ -249,7 +285,8 @@ different field applies). ID matching + exact/case-insensitive
 unique name fallback, ambiguous -> reason ambiguous.
 Client wrapper: destructive -> confirm card with impact counts
 (queued, modal z-100 above call overlay), non-destructive -> undo
-toast 8 s restoring exact before-state (ledger preserved across
+toast 8 s restoring before-content with monotonic rev advance
+(ledger preserved across
 undo). Brain prompt lists full set; client executes via same
 executor. Voice tools added: pin_thread, unpin_thread,
 delete_thread (confirm card; client sends action.pending, server

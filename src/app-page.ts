@@ -3110,12 +3110,14 @@ function executeWorkspaceAction(rawAct,opts){
       var snap=out.undo;
       toast(out.result.summary,{actionLabel:"Urungkan",duration:8000,
         onAction:function(){
-          lumaActRestore(state,snap);save();render();
+          var rep=lumaActRestore(state,snap);save();render();
           /* An undone action no longer counts as done in the
              running call's summary. */
           if(call.active)call.actions=call.actions.filter(function(s){
             return s!==out.result.summary;});
-          toast("Perubahan diurungkan");
+          if(rep&&rep.skipped&&rep.skipped.length)
+            toast("Sebagian tidak diurungkan: sudah diubah lagi sejak aksi itu (konflik), perubahan terbaru dipertahankan");
+          else toast("Perubahan diurungkan");
         }});
     }else if(opts.toast){
       toast(out.result.summary);
