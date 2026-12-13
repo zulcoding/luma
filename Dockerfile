@@ -14,9 +14,9 @@ WORKDIR /app
 # Pi agent (Step 1): needs Node >=20.6; bun image has none, so add
 # Alpine nodejs+npm and pin Pi. Provider config is written per-task
 # at runtime (models.json, key via env-var name) — no secrets here.
-# util-linux-misc: real unshare/setpriv for Pi OS isolation
+# util-linux: real unshare/setpriv for Pi OS isolation
 # (busybox applets lack --map-root-user / capability-drop flags).
-RUN apk add --no-cache nodejs npm util-linux-misc \
+RUN apk add --no-cache nodejs npm util-linux \
  && unshare --version && setpriv --version \
  && npm install -g @mariozechner/pi-coding-agent@0.73.1 \
  && npm cache clean --force \
