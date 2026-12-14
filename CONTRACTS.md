@@ -67,10 +67,14 @@ start automatically when a slot frees; Stop works for queued too.
   agents (`agent_macet`, pending client action exempt); shutdown
   kills all process groups; startup orphan-dir cleanup never
   signals by numeric pid (check/kill pid-reuse race, no pidfd
-  binding): a dir is removed only when the owner is proven dead
-  (/proc identity absent or verified mismatch) and the agent is
-  proven absent/reused; unknown (unreadable/unparseable) identity
-  or a verified-live orphan agent keeps the dir for a later
+  binding): a dir is removed only when the marker provenance
+  (boot_id + pid-namespace inode) matches this process and owner
+  and agent are each proven dead — /proc identity verified absent
+  or present with a different starttime (pid reused). Same
+  pid+starttime with changed cmdline/uid is the same process
+  (exec/setuid), not reuse. Provenance mismatch/unknown, unknown
+  (unreadable/unparseable) identity, or a verified-live orphan
+  agent keeps the dir for a later
   startup, the orphan exiting via RPC stdin EOF/timeouts.
 - `GET /api/agent/:id/events` -> SSE stream of
   {type:"log", line} | {type:"status", status} |

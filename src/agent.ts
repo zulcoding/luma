@@ -75,6 +75,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -160,22 +161,58 @@ export function readProcIdentity(pid: number, procRoot = "/proc"): ProcIdentity 
   return result.kind === "present" ? result.identity : null;
 }
 
+/**
+ * Provenance of the pid/starttime numbers in a marker (Dot PR#5 89):
+ * starttime is only comparable within one boot, and a pid is only
+ * comparable within one pid namespace. The marker therefore records
+ * the boot_id (/proc/sys/kernel/random/boot_id) and the pid
+ * namespace inode (/proc/self/ns/pid -> "pid:[<inode>]") of the
+ * relay that wrote it. Null = unknown (unreadable/unparseable):
+ * cleanup must skip, never guess.
+ */
+export interface ProcProvenance { bootId: string; pidNsInode: string }
+
+export function readProcProvenance(procRoot = "/proc"): ProcProvenance | null {
+  try {
+    const bootId = readFileSync(
+      join(procRoot, "sys", "kernel", "random", "boot_id"), "utf8",
+    ).trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(bootId)) {
+      return null;
+    }
+    const ns = readlinkSync(join(procRoot, "self", "ns", "pid"));
+    const pidNsInode = /^pid:\[(\d+)\]$/.exec(ns)?.[1];
+    if (!pidNsInode) return null;
+    return { bootId, pidNsInode };
+  } catch { return null; }
+}
+
 export interface AgentDirMarker {
   v: 1; instanceId: string;
   ownerPid: number; ownerStartTime: string; ownerUid: number;
+  /** Provenance of ownerPid/ownerStartTime (Dot 89). Absent on
+   *  markers written before this field existed: cleanup skips
+   *  those (provenance unknown), it does not delete. */
+  bootId?: string; pidNsInode?: string;
   agentPid?: number; agentStartTime?: string; agentUid?: number;
   agentCmdline?: string;
 }
 
-export function writeAgentDirMarker(dir: string, agentPid?: number): void {
+export function writeAgentDirMarker(
+  dir: string,
+  agentPid?: number,
+  procRoot = "/proc",
+): void {
   try {
-    const self = readProcIdentity(process.pid);
-    const agent = agentPid ? readProcIdentity(agentPid) : null;
+    const self = readProcIdentity(process.pid, procRoot);
+    const agent = agentPid ? readProcIdentity(agentPid, procRoot) : null;
+    const provenance = readProcProvenance(procRoot);
     const marker: AgentDirMarker = {
       v: 1, instanceId: RELAY_INSTANCE_ID,
       ownerPid: process.pid,
       ownerStartTime: self?.startTime ?? "",
       ownerUid: self?.uid ?? (typeof process.getuid === "function" ? process.getuid() : -1),
+      ...(provenance ? { bootId: provenance.bootId, pidNsInode: provenance.pidNsInode } : {}),
       ...(agentPid ? { agentPid } : {}),
       ...(agent ? { agentStartTime: agent.startTime, agentUid: agent.uid, agentCmdline: agent.cmdline } : {}),
     };
@@ -1269,20 +1306,26 @@ function clampInt(
  * Startup orphan cleanup (Dot PR#5 — fail-safe, no-signal):
  * - Only dirs with a valid owner.json marker are touched; unmarked
  *   or malformed dirs are left alone (ownership unproven).
- * - Owner identity "present" + matching pid+starttime+uid = ACTIVE
- *   instance (possibly another one sharing /tmp) — skip entirely.
- * - Owner identity "unknown" (unreadable/unparseable /proc) proves
- *   nothing — skip: no signal, no delete. Retried next startup.
- * - Owner proven dead = identity "absent", or "present" with a
- *   verified mismatch (pid reused by a different process).
+ * - Provenance first (Dot 89): the marker's boot_id + pid-namespace
+ *   inode must match this process's. Mismatch or unknown (marker
+ *   predates provenance, current provenance unreadable) = skip:
+ *   pid/starttime from another boot or pid namespace are not
+ *   comparable, so nothing is proven either way.
+ * - Process incarnation is pid+starttime ONLY. Same pid+starttime
+ *   with a changed cmdline or uid is the SAME process (exec /
+ *   setuid), not pid reuse — keep the dir. A process is proven
+ *   dead only when its identity is verified "absent", or "present"
+ *   with a DIFFERENT starttime (pid verified reused). Identity
+ *   "unknown" (unreadable/unparseable /proc) proves nothing — skip:
+ *   no signal, no delete. Retried next startup.
  * - Cleanup NEVER signals by numeric pid. Even a fully verified
  *   identity match races with pid reuse between check and kill
  *   (no pidfd binding here), so signalling is removed entirely:
  *   a verified-live orphan agent keeps its dir and is left to exit
  *   on its own (RPC stdin EOF when the relay died, provider/run
- *   timeouts); a later startup removes the dir once the agent is
- *   proven absent or its pid verified reused. Agent identity
- *   "unknown" or an incomplete agent marker also keeps the dir.
+ *   timeouts); a later startup removes the dir once owner and
+ *   agent are each proven absent or starttime-reused. An
+ *   incomplete agent marker also keeps the dir.
  * Returns dirs cleaned.
  */
 export function cleanupOrphanAgentDirs(
@@ -1296,6 +1339,13 @@ export function cleanupOrphanAgentDirs(
   const selfPid = opts.selfPid ?? process.pid;
   let names: string[] = [];
   try { names = readdirSync(baseDir); } catch { return 0; }
+  const provenance = readProcProvenance(procRoot);
+  if (!provenance) return 0; // provenance unknown — delete nothing
+  // Proven dead iff absent, or present with a different starttime.
+  // Same starttime = same incarnation however cmdline/uid changed.
+  const provenDead = (result: ProcIdentityResult, startTime: string) =>
+    result.kind === "absent" ||
+    (result.kind === "present" && result.identity.startTime !== startTime);
   let cleaned = 0;
   for (const name of names) {
     if (!name.startsWith("luma-agent-")) continue;
@@ -1308,33 +1358,25 @@ export function cleanupOrphanAgentDirs(
     if (
       marker?.v !== 1 || !marker.instanceId ||
       !Number.isInteger(marker.ownerPid) || marker.ownerPid <= 1 ||
-      !marker.ownerStartTime || !Number.isInteger(marker.ownerUid)
+      !marker.ownerStartTime
     ) continue; // ownership unproven / uncertain
+    if (
+      marker.bootId !== provenance.bootId ||
+      marker.pidNsInode !== provenance.pidNsInode
+    ) continue; // provenance mismatch/unknown — not comparable
     if (marker.ownerPid === selfPid) continue; // our own active dir
     const owner = readProcIdentityResult(marker.ownerPid, procRoot);
-    if (owner.kind === "unknown") continue; // unproven — no delete
-    if (
-      owner.kind === "present" &&
-      owner.identity.startTime === marker.ownerStartTime &&
-      owner.identity.uid === marker.ownerUid
-    ) continue; // active instance (ours or another) — hands off
-    // Owner proven dead (absent, or pid verified reused).
+    if (!provenDead(owner, marker.ownerStartTime)) continue;
+    // Owner proven dead (absent, or pid starttime verified reused).
     if (marker.agentPid !== undefined) {
       const pid = marker.agentPid;
       if (
         !Number.isInteger(pid) || pid <= 1 || pid === selfPid ||
-        !marker.agentStartTime || !Number.isInteger(marker.agentUid) ||
-        !marker.agentCmdline
+        !marker.agentStartTime
       ) continue; // incomplete agent marker — identity unproven
       const agent = readProcIdentityResult(pid, procRoot);
-      if (agent.kind === "unknown") continue; // no signal, no delete
-      if (
-        agent.kind === "present" &&
-        agent.identity.startTime === marker.agentStartTime &&
-        agent.identity.uid === marker.agentUid &&
-        agent.identity.cmdline === marker.agentCmdline
-      ) continue; // verified-live orphan: never signal, keep dir
-      // Agent absent or pid verified reused — safe to remove dir.
+      if (!provenDead(agent, marker.agentStartTime)) continue;
+      // Agent absent or pid starttime verified reused — remove dir.
     }
     try { rmSync(dir, { recursive: true, force: true }); cleaned += 1; } catch {}
   }

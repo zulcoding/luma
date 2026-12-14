@@ -1,10 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Telemetry, percentile95 } from "../src/telemetry.ts";
 import {
   AgentManager, cleanupOrphanAgentDirs, readProcIdentityResult,
+  readProcProvenance, writeAgentDirMarker,
 } from "../src/agent.ts";
 import { createRelayServer, type RelayServer } from "../src/server.ts";
 import { MockUpstreamConnector } from "../src/upstream.ts";
@@ -115,10 +116,30 @@ describe("crash recovery", () => {
     if (marker !== null) writeFileSync(join(dir, "owner.json"), JSON.stringify(marker));
     return dir;
   }
-  const deadOwner = { v: 1, instanceId: "inst-dead", ownerPid: 41001, ownerStartTime: "111", ownerUid: 1000 };
+  // Fake provenance (Dot 89): boot_id + pid-namespace inode symlink.
+  const BOOT_ID = "9cb9c6fd-eadf-474f-9690-544e2cfb4fcd";
+  const PID_NS = "4026531836";
+  function fakeProvenance(root: string, bootId = BOOT_ID, pidNs = PID_NS) {
+    const bootDir = join(root, "sys", "kernel", "random");
+    mkdirSync(bootDir, { recursive: true });
+    writeFileSync(join(bootDir, "boot_id"), bootId + "\n");
+    const nsDir = join(root, "self", "ns");
+    mkdirSync(nsDir, { recursive: true });
+    symlinkSync(`pid:[${pidNs}]`, join(nsDir, "pid"));
+  }
+  function fakeProcRoot() {
+    const proc = mkdtempSync(join(tmpdir(), "luma-proc-"));
+    fakeProvenance(proc);
+    return proc;
+  }
+  const provenance = { bootId: BOOT_ID, pidNsInode: PID_NS };
+  const deadOwner = {
+    v: 1, instanceId: "inst-dead", ownerPid: 41001, ownerStartTime: "111",
+    ownerUid: 1000, ...provenance,
+  };
 
   test("proc identity: absent vs present vs unknown are distinct", () => {
-    const proc = mkdtempSync(join(tmpdir(), "luma-proc-"));
+    const proc = fakeProcRoot();
     fakeProc(proc, 42001, "222", 1000, "pi --mode rpc");
     expect(readProcIdentityResult(42001, proc).kind).toBe("present");
     expect(readProcIdentityResult(42999, proc).kind).toBe("absent");
@@ -136,7 +157,7 @@ describe("crash recovery", () => {
 
   test("orphan: verified-live agent never signalled, dir kept", () => {
     const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
-    const proc = mkdtempSync(join(tmpdir(), "luma-proc-"));
+    const proc = fakeProcRoot();
     // Real child stands in for the orphan agent: cleanup must not
     // signal it even though the fake /proc identity fully matches.
     const child = Bun.spawn(["sleep", "30"]);
@@ -156,7 +177,7 @@ describe("crash recovery", () => {
 
   test("orphan: owner dead + agent absent => dir cleaned", () => {
     const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
-    const proc = mkdtempSync(join(tmpdir(), "luma-proc-"));
+    const proc = fakeProcRoot();
     const orphan = agentDir(base, "luma-agent-gone01", {
       ...deadOwner, agentPid: 42001, agentStartTime: "222", agentUid: 1000,
       agentCmdline: "pi --mode rpc",
@@ -169,7 +190,7 @@ describe("crash recovery", () => {
     // Owner entry exists but unparseable: death unproven.
     {
       const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
-      const proc = mkdtempSync(join(tmpdir(), "luma-proc-"));
+      const proc = fakeProcRoot();
       const bad = join(proc, "41001"); mkdirSync(bad);
       writeFileSync(join(bad, "stat"), "bukan stat");
       const dir = agentDir(base, "luma-agent-unkown", { ...deadOwner });
@@ -179,7 +200,7 @@ describe("crash recovery", () => {
     // Owner proven dead, agent identity unknown: keep dir.
     {
       const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
-      const proc = mkdtempSync(join(tmpdir(), "luma-proc-"));
+      const proc = fakeProcRoot();
       const bad = join(proc, "42001"); mkdirSync(bad);
       writeFileSync(join(bad, "stat"), "bukan stat");
       const dir = agentDir(base, "luma-agent-unkagn", {
@@ -192,7 +213,7 @@ describe("crash recovery", () => {
     // Incomplete agent marker: identity unproven, keep dir.
     {
       const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
-      const proc = mkdtempSync(join(tmpdir(), "luma-proc-"));
+      const proc = fakeProcRoot();
       const dir = agentDir(base, "luma-agent-incomp", {
         ...deadOwner, agentPid: 42001,
       });
@@ -201,16 +222,55 @@ describe("crash recovery", () => {
     }
   });
 
-  test("orphan: verified PID-reuse mismatch => dir cleaned, process untouched", () => {
-    for (const [start, uid, cmd] of [
-      ["999", 1000, "pi --mode rpc"],   // reused pid, new starttime
-      ["222", 1000, "postgres -D /data"], // different program
-      ["222", 0, "pi --mode rpc"],      // different uid
+  test("orphan: only starttime-different agent pid is reuse => dir cleaned", () => {
+    const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
+    const proc = fakeProcRoot();
+    fakeProc(proc, 42001, "999", 1000, "pi --mode rpc"); // reused pid
+    const dir = agentDir(base, "luma-agent-stale1", {
+      ...deadOwner, agentPid: 42001, agentStartTime: "222", agentUid: 1000,
+      agentCmdline: "pi --mode rpc",
+    });
+    expect(cleanupOrphanAgentDirs(base, { procRoot: proc })).toBe(1);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  test("orphan: same pid+starttime, cmdline/uid changed => same process, dir kept (Dot 89)", () => {
+    // Agent exec'd / setuid: incarnation unchanged, NOT pid reuse.
+    for (const [uid, cmd] of [
+      [1000, "postgres -D /data"], // different program, same starttime
+      [0, "pi --mode rpc"],        // different uid, same starttime
+      [0, "postgres -D /data"],    // both changed, same starttime
     ] as const) {
       const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
-      const proc = mkdtempSync(join(tmpdir(), "luma-proc-"));
-      fakeProc(proc, 42001, start, uid, cmd);
-      const dir = agentDir(base, "luma-agent-stale1", {
+      const proc = fakeProcRoot();
+      fakeProc(proc, 42001, "222", uid, cmd);
+      const dir = agentDir(base, "luma-agent-exec01", {
+        ...deadOwner, agentPid: 42001, agentStartTime: "222", agentUid: 1000,
+        agentCmdline: "pi --mode rpc",
+      });
+      expect(cleanupOrphanAgentDirs(base, { procRoot: proc })).toBe(0);
+      expect(existsSync(dir)).toBe(true);
+    }
+    // Owner same pid+starttime, uid/cmdline changed, agent absent:
+    // owner is still that incarnation — keep.
+    {
+      const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
+      const proc = fakeProcRoot();
+      fakeProc(proc, 41001, "111", 0, "bun src/lain.ts");
+      const dir = agentDir(base, "luma-agent-ownrex", {
+        ...deadOwner, agentPid: 42001, agentStartTime: "222", agentUid: 1000,
+        agentCmdline: "pi --mode rpc",
+      });
+      expect(cleanupOrphanAgentDirs(base, { procRoot: proc })).toBe(0);
+      expect(existsSync(dir)).toBe(true);
+    }
+    // Owner pid present with DIFFERENT starttime (verified reuse)
+    // + agent absent => cleaned.
+    {
+      const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
+      const proc = fakeProcRoot();
+      fakeProc(proc, 41001, "999", 1000, "bun src/main.ts");
+      const dir = agentDir(base, "luma-agent-ownrre", {
         ...deadOwner, agentPid: 42001, agentStartTime: "222", agentUid: 1000,
         agentCmdline: "pi --mode rpc",
       });
@@ -219,14 +279,63 @@ describe("crash recovery", () => {
     }
   });
 
+  test("orphan: provenance mismatch/unknown => skip, dir kept (Dot 89)", () => {
+    const agent = {
+      agentPid: 42001, agentStartTime: "222", agentUid: 1000,
+      agentCmdline: "pi --mode rpc",
+    };
+    // Owner+agent absent in every case: only provenance blocks.
+    const cases: Array<[string, Record<string, unknown>, () => string]> = [
+      // Marker from another boot.
+      ["boot", { ...deadOwner, bootId: "11111111-2222-3333-4444-555555555555", ...agent },
+        () => fakeProcRoot()],
+      // Marker from another pid namespace.
+      ["pidns", { ...deadOwner, pidNsInode: "4026539999", ...agent },
+        () => fakeProcRoot()],
+      // Legacy marker without provenance fields.
+      ["legacy", { v: 1, instanceId: "inst-old", ownerPid: 41001,
+        ownerStartTime: "111", ownerUid: 1000, ...agent },
+        () => fakeProcRoot()],
+      // Current provenance unknown: no boot_id / ns in procRoot.
+      ["unknown", { ...deadOwner, ...agent },
+        () => mkdtempSync(join(tmpdir(), "luma-proc-"))],
+      // Current provenance malformed boot_id.
+      ["badboot", { ...deadOwner, ...agent }, () => {
+        const proc = mkdtempSync(join(tmpdir(), "luma-proc-"));
+        fakeProvenance(proc, "bukan-boot-id");
+        return proc;
+      }],
+    ];
+    for (const [name, marker, makeProc] of cases) {
+      const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
+      const dir = agentDir(base, `luma-agent-prov${name}`, marker);
+      expect(cleanupOrphanAgentDirs(base, { procRoot: makeProc() })).toBe(0);
+      expect(existsSync(dir)).toBe(true);
+    }
+  });
+
+  test("provenance: read + marker write carry boot_id + pid ns inode", () => {
+    const proc = fakeProcRoot();
+    expect(readProcProvenance(proc)).toEqual(provenance);
+    expect(readProcProvenance(mkdtempSync(join(tmpdir(), "luma-proc-")))).toBeNull();
+    const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
+    const dir = join(base, "luma-agent-marker"); mkdirSync(dir);
+    writeAgentDirMarker(dir, undefined, proc);
+    const marker = JSON.parse(readFileSync(join(dir, "owner.json"), "utf8"));
+    expect(marker.bootId).toBe(BOOT_ID);
+    expect(marker.pidNsInode).toBe(PID_NS);
+    expect(marker.ownerPid).toBe(process.pid);
+  });
+
   test("orphan: active other instance untouched; unmarked dir untouched", () => {
     const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
-    const proc = mkdtempSync(join(tmpdir(), "luma-proc-"));
+    const proc = fakeProcRoot();
     fakeProc(proc, 41002, "333", 1000, "bun src/main.ts"); // live owner
     fakeProc(proc, 42002, "444", 1000, "pi --mode rpc");
     const active = agentDir(base, "luma-agent-active", {
       v: 1, instanceId: "inst-other", ownerPid: 41002, ownerStartTime: "333",
-      ownerUid: 1000, agentPid: 42002, agentStartTime: "444", agentUid: 1000,
+      ownerUid: 1000, ...provenance,
+      agentPid: 42002, agentStartTime: "444", agentUid: 1000,
       agentCmdline: "pi --mode rpc",
     });
     const unmarked = agentDir(base, "luma-agent-legacy", null);
