@@ -73,9 +73,13 @@ and max duration (`LUMA_VOICE_MAX_MS`, default 15m). Pi crash
 recovery: stuck watchdog (`AGENT_STUCK_MS`, default 180s silent =
 killed `agent_macet`), shutdown kills all process groups, startup
 cleans orphan `/tmp/luma-agent-*` dirs only when the `owner.json`
-instance marker proves the owner relay is dead; the agent pid group
-is signalled only on full /proc identity match (pid+starttime+uid+
-cmdline), never on stale/reused pids or active other instances.
+instance marker proves the owner relay is dead (/proc identity
+absent or verified mismatch) and the agent is proven absent or its
+pid verified reused. Cleanup never signals by numeric pid — even a
+full identity match races with pid reuse before a kill — so a
+verified-live orphan keeps its dir and exits via RPC stdin EOF /
+timeouts; unknown (unreadable/unparseable) identity also keeps the
+dir, as do active other instances.
 Mock soak: `bun scripts/soak-test.ts [seconds] [concurrency]`.
 
 ### Client-side implications

@@ -65,9 +65,13 @@ start automatically when a slot frees; Stop works for queued too.
   (15m) close with `sesi_idle` / `sesi_batas_waktu`.
 - Agent recovery: `AGENT_STUCK_MS` watchdog kills silent berjalan
   agents (`agent_macet`, pending client action exempt); shutdown
-  kills all process groups; startup orphan-dir cleanup only for
-  marker-proven dead-owner dirs, signalling only on full /proc
-  identity match (uncertain/reused pid = no signal).
+  kills all process groups; startup orphan-dir cleanup never
+  signals by numeric pid (check/kill pid-reuse race, no pidfd
+  binding): a dir is removed only when the owner is proven dead
+  (/proc identity absent or verified mismatch) and the agent is
+  proven absent/reused; unknown (unreadable/unparseable) identity
+  or a verified-live orphan agent keeps the dir for a later
+  startup, the orphan exiting via RPC stdin EOF/timeouts.
 - `GET /api/agent/:id/events` -> SSE stream of
   {type:"log", line} | {type:"status", status} |
   {type:"action", action} | {type:"done", result} .

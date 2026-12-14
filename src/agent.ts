@@ -105,23 +105,59 @@ export const RELAY_INSTANCE_ID =
 
 export interface ProcIdentity { cmdline: string; startTime: string; uid: number }
 
-/** Read /proc identity; null when process gone or unreadable. */
-export function readProcIdentity(pid: number, procRoot = "/proc"): ProcIdentity | null {
+/**
+ * /proc identity lookup, three-way (Dot PR#5 88):
+ * - "present": identity fully read and parsed. Comparing it with a
+ *   marker proves match or mismatch (pid reused by another process).
+ * - "absent": procRoot exists but the pid entry does not — the
+ *   process is verified gone.
+ * - "unknown": entry exists (or procRoot itself is missing) but
+ *   identity is unreadable/unparseable (permissions, hidepid, race
+ *   mid-read, malformed fields, empty cmdline). Unknown proves
+ *   nothing: callers must not signal and must not delete.
+ */
+export type ProcIdentityResult =
+  | { kind: "present"; identity: ProcIdentity }
+  | { kind: "absent" }
+  | { kind: "unknown" };
+
+export function readProcIdentityResult(
+  pid: number,
+  procRoot = "/proc",
+): ProcIdentityResult {
+  let stat: string;
   try {
-    const stat = readFileSync(join(procRoot, String(pid), "stat"), "utf8");
-    const close = stat.lastIndexOf(")");
-    if (close < 0) return null;
-    const fields = stat.slice(close + 2).split(" ");
-    const startTime = fields[19]; // field 22 overall
-    if (!startTime || !/^\d+$/.test(startTime)) return null;
-    const status = readFileSync(join(procRoot, String(pid), "status"), "utf8");
-    const uid = Number(/^Uid:\s*(\d+)/m.exec(status)?.[1]);
-    if (!Number.isInteger(uid)) return null;
-    const cmdline = readFileSync(join(procRoot, String(pid), "cmdline"), "utf8")
+    stat = readFileSync(join(procRoot, String(pid), "stat"), "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      // Absent only if /proc itself is there; a missing procRoot
+      // (non-Linux, bad mount) is unknown, not proof of death.
+      try { lstatSync(procRoot); return { kind: "absent" }; }
+      catch { return { kind: "unknown" }; }
+    }
+    return { kind: "unknown" };
+  }
+  const close = stat.lastIndexOf(")");
+  if (close < 0) return { kind: "unknown" };
+  const fields = stat.slice(close + 2).split(" ");
+  const startTime = fields[19]; // field 22 overall
+  if (!startTime || !/^\d+$/.test(startTime)) return { kind: "unknown" };
+  let status: string;
+  let cmdline: string;
+  try {
+    status = readFileSync(join(procRoot, String(pid), "status"), "utf8");
+    cmdline = readFileSync(join(procRoot, String(pid), "cmdline"), "utf8")
       .split("\0").filter(Boolean).join(" ");
-    if (!cmdline) return null;
-    return { cmdline, startTime, uid };
-  } catch { return null; }
+  } catch { return { kind: "unknown" }; }
+  const uid = Number(/^Uid:\s*(\d+)/m.exec(status)?.[1]);
+  if (!Number.isInteger(uid) || !cmdline) return { kind: "unknown" };
+  return { kind: "present", identity: { cmdline, startTime, uid } };
+}
+
+/** Identity when present and parseable, else null. */
+export function readProcIdentity(pid: number, procRoot = "/proc"): ProcIdentity | null {
+  const result = readProcIdentityResult(pid, procRoot);
+  return result.kind === "present" ? result.identity : null;
 }
 
 export interface AgentDirMarker {
@@ -1230,31 +1266,32 @@ function clampInt(
 }
 
 /**
- * Startup orphan cleanup (Dot PR#5 P1 — fail-safe):
+ * Startup orphan cleanup (Dot PR#5 — fail-safe, no-signal):
  * - Only dirs with a valid owner.json marker are touched; unmarked
  *   or malformed dirs are left alone (ownership unproven).
- * - If the marker owner relay process is still alive with matching
- *   pid+starttime+uid, the dir belongs to an ACTIVE instance
- *   (possibly another one sharing /tmp) — skip entirely.
- * - The agent process is signalled ONLY when /proc identity fully
- *   matches the marker (pid + starttime + uid + cmdline). PID reuse,
- *   missing fields, or unreadable /proc => uncertain => no signal.
- *   The dir itself is still removed once the owner is proven dead.
+ * - Owner identity "present" + matching pid+starttime+uid = ACTIVE
+ *   instance (possibly another one sharing /tmp) — skip entirely.
+ * - Owner identity "unknown" (unreadable/unparseable /proc) proves
+ *   nothing — skip: no signal, no delete. Retried next startup.
+ * - Owner proven dead = identity "absent", or "present" with a
+ *   verified mismatch (pid reused by a different process).
+ * - Cleanup NEVER signals by numeric pid. Even a fully verified
+ *   identity match races with pid reuse between check and kill
+ *   (no pidfd binding here), so signalling is removed entirely:
+ *   a verified-live orphan agent keeps its dir and is left to exit
+ *   on its own (RPC stdin EOF when the relay died, provider/run
+ *   timeouts); a later startup removes the dir once the agent is
+ *   proven absent or its pid verified reused. Agent identity
+ *   "unknown" or an incomplete agent marker also keeps the dir.
  * Returns dirs cleaned.
  */
 export function cleanupOrphanAgentDirs(
   baseDir = "/tmp",
   opts: {
-    kill?: (pid: number) => void;
     procRoot?: string;
     selfPid?: number;
   } = {},
 ): number {
-  const kill = opts.kill ?? ((pid: number) => {
-    try { process.kill(-pid, "SIGTERM"); } catch {
-      try { process.kill(pid, "SIGTERM"); } catch {}
-    }
-  });
   const procRoot = opts.procRoot ?? "/proc";
   const selfPid = opts.selfPid ?? process.pid;
   let names: string[] = [];
@@ -1274,25 +1311,30 @@ export function cleanupOrphanAgentDirs(
       !marker.ownerStartTime || !Number.isInteger(marker.ownerUid)
     ) continue; // ownership unproven / uncertain
     if (marker.ownerPid === selfPid) continue; // our own active dir
-    const owner = readProcIdentity(marker.ownerPid, procRoot);
+    const owner = readProcIdentityResult(marker.ownerPid, procRoot);
+    if (owner.kind === "unknown") continue; // unproven — no delete
     if (
-      owner && owner.startTime === marker.ownerStartTime &&
-      owner.uid === marker.ownerUid
+      owner.kind === "present" &&
+      owner.identity.startTime === marker.ownerStartTime &&
+      owner.identity.uid === marker.ownerUid
     ) continue; // active instance (ours or another) — hands off
-    // Owner proven dead (gone, or pid reused by a different process).
-    const pid = marker.agentPid;
-    if (
-      Number.isInteger(pid) && (pid as number) > 1 && pid !== selfPid &&
-      marker.agentStartTime && Number.isInteger(marker.agentUid) &&
-      marker.agentCmdline
-    ) {
-      const agent = readProcIdentity(pid as number, procRoot);
+    // Owner proven dead (absent, or pid verified reused).
+    if (marker.agentPid !== undefined) {
+      const pid = marker.agentPid;
       if (
-        agent && agent.startTime === marker.agentStartTime &&
-        agent.uid === marker.agentUid &&
-        agent.cmdline === marker.agentCmdline
-      ) kill(pid as number);
-      // else: stale/reused/uncertain pid — never signal.
+        !Number.isInteger(pid) || pid <= 1 || pid === selfPid ||
+        !marker.agentStartTime || !Number.isInteger(marker.agentUid) ||
+        !marker.agentCmdline
+      ) continue; // incomplete agent marker — identity unproven
+      const agent = readProcIdentityResult(pid, procRoot);
+      if (agent.kind === "unknown") continue; // no signal, no delete
+      if (
+        agent.kind === "present" &&
+        agent.identity.startTime === marker.agentStartTime &&
+        agent.identity.uid === marker.agentUid &&
+        agent.identity.cmdline === marker.agentCmdline
+      ) continue; // verified-live orphan: never signal, keep dir
+      // Agent absent or pid verified reused — safe to remove dir.
     }
     try { rmSync(dir, { recursive: true, force: true }); cleaned += 1; } catch {}
   }
