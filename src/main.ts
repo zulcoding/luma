@@ -16,6 +16,7 @@
 
 import { GeminiUpstreamConnector } from "./gemini-upstream.ts";
 import { createRelayServer } from "./server.ts";
+import { cleanupOrphanAgentDirs } from "./agent.ts";
 import { MockUpstreamConnector, type UpstreamConnector } from "./upstream.ts";
 
 const port = Number(process.env.PORT ?? "8787");
@@ -42,7 +43,9 @@ if (upstreamName === "gemini") {
   process.exit(1);
 }
 
-const relay = createRelayServer({ port, hostname, allowedOrigins, upstream });
+const orphans = cleanupOrphanAgentDirs();
+if (orphans) console.log(`[relay] orphan agent dirs cleaned=${orphans}`);
+const relay = createRelayServer({ port, hostname, allowedOrigins, upstream, orphansCleaned: orphans });
 console.log(
   `[relay] listening on ws://${relay.hostname}:${relay.port}/ws upstream=${upstream.name}`,
 );

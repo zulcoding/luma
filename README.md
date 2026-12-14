@@ -62,7 +62,28 @@ content, resumption handles, and credentials never are.
 `GET /healthz` returns
 `{"ok":true,"activeSessions":n,"upstream":"mock"|"gemini",...}` plus
 brain/gate status and agent counts (`agentsActive` running,
-`agentsQueued` antre, `agentsMaxConcurrent`).
+`agentsQueued` antre, `agentsMaxConcurrent`) plus a telemetry summary
+(sessions started/stopped, reconnects, errors total).
+`GET /api/metrics` (login required) returns structured counters:
+sessions/reconnects, voice idle/max closes, agent queue-wait and
+turn-latency p50/p95/max, errors by code — counts only, never
+transcript/secrets. Voice cost guardrails: idle close
+(`LUMA_VOICE_IDLE_MS`, default 120s, audible frames/turns reset it)
+and max duration (`LUMA_VOICE_MAX_MS`, default 15m). Pi crash
+recovery: stuck watchdog (`AGENT_STUCK_MS`, default 180s silent =
+killed `agent_macet`), shutdown kills all process groups, startup
+cleans orphan `/tmp/luma-agent-*` dirs only when the `owner.json`
+instance marker provenance (boot_id + pid-namespace inode) matches
+this process and owner and agent are each proven dead (/proc
+identity verified absent, or present with a different starttime =
+pid reused; same pid+starttime with changed cmdline/uid is the same
+process, not reuse). Cleanup never signals by numeric pid — even a
+full identity match races with pid reuse before a kill — so a
+verified-live orphan keeps its dir and exits via RPC stdin EOF /
+timeouts; provenance mismatch/unknown, unknown
+(unreadable/unparseable) identity, and active other instances also
+keep the dir.
+Mock soak: `bun scripts/soak-test.ts [seconds] [concurrency]`.
 
 ### Client-side implications
 

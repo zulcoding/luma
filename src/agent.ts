@@ -75,6 +75,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -95,6 +96,129 @@ export function stripHostPaths(text: string): string {
     .replace(/[A-Za-z]:\\[\w.@%+=:,~\\-]+/g, "[path]");
 }
 import { randomUUID } from "node:crypto";
+
+/** Identity of this relay process instance (Dot PR#5 P1). Stable
+ * across restarts only if operator sets LUMA_INSTANCE_ID; otherwise
+ * per-process. Written into every agent dir marker so startup
+ * cleanup can prove ownership and detect a still-active owner. */
+export const RELAY_INSTANCE_ID =
+  process.env.LUMA_INSTANCE_ID?.trim() || randomUUID();
+
+export interface ProcIdentity { cmdline: string; startTime: string; uid: number }
+
+/**
+ * /proc identity lookup, three-way (Dot PR#5 88):
+ * - "present": identity fully read and parsed. Comparing it with a
+ *   marker proves match or mismatch (pid reused by another process).
+ * - "absent": procRoot exists but the pid entry does not — the
+ *   process is verified gone.
+ * - "unknown": entry exists (or procRoot itself is missing) but
+ *   identity is unreadable/unparseable (permissions, hidepid, race
+ *   mid-read, malformed fields, empty cmdline). Unknown proves
+ *   nothing: callers must not signal and must not delete.
+ */
+export type ProcIdentityResult =
+  | { kind: "present"; identity: ProcIdentity }
+  | { kind: "absent" }
+  | { kind: "unknown" };
+
+export function readProcIdentityResult(
+  pid: number,
+  procRoot = "/proc",
+): ProcIdentityResult {
+  let stat: string;
+  try {
+    stat = readFileSync(join(procRoot, String(pid), "stat"), "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      // Absent only if /proc itself is there; a missing procRoot
+      // (non-Linux, bad mount) is unknown, not proof of death.
+      try { lstatSync(procRoot); return { kind: "absent" }; }
+      catch { return { kind: "unknown" }; }
+    }
+    return { kind: "unknown" };
+  }
+  const close = stat.lastIndexOf(")");
+  if (close < 0) return { kind: "unknown" };
+  const fields = stat.slice(close + 2).split(" ");
+  const startTime = fields[19]; // field 22 overall
+  if (!startTime || !/^\d+$/.test(startTime)) return { kind: "unknown" };
+  let status: string;
+  let cmdline: string;
+  try {
+    status = readFileSync(join(procRoot, String(pid), "status"), "utf8");
+    cmdline = readFileSync(join(procRoot, String(pid), "cmdline"), "utf8")
+      .split("\0").filter(Boolean).join(" ");
+  } catch { return { kind: "unknown" }; }
+  const uid = Number(/^Uid:\s*(\d+)/m.exec(status)?.[1]);
+  if (!Number.isInteger(uid) || !cmdline) return { kind: "unknown" };
+  return { kind: "present", identity: { cmdline, startTime, uid } };
+}
+
+/** Identity when present and parseable, else null. */
+export function readProcIdentity(pid: number, procRoot = "/proc"): ProcIdentity | null {
+  const result = readProcIdentityResult(pid, procRoot);
+  return result.kind === "present" ? result.identity : null;
+}
+
+/**
+ * Provenance of the pid/starttime numbers in a marker (Dot PR#5 89):
+ * starttime is only comparable within one boot, and a pid is only
+ * comparable within one pid namespace. The marker therefore records
+ * the boot_id (/proc/sys/kernel/random/boot_id) and the pid
+ * namespace inode (/proc/self/ns/pid -> "pid:[<inode>]") of the
+ * relay that wrote it. Null = unknown (unreadable/unparseable):
+ * cleanup must skip, never guess.
+ */
+export interface ProcProvenance { bootId: string; pidNsInode: string }
+
+export function readProcProvenance(procRoot = "/proc"): ProcProvenance | null {
+  try {
+    const bootId = readFileSync(
+      join(procRoot, "sys", "kernel", "random", "boot_id"), "utf8",
+    ).trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(bootId)) {
+      return null;
+    }
+    const ns = readlinkSync(join(procRoot, "self", "ns", "pid"));
+    const pidNsInode = /^pid:\[(\d+)\]$/.exec(ns)?.[1];
+    if (!pidNsInode) return null;
+    return { bootId, pidNsInode };
+  } catch { return null; }
+}
+
+export interface AgentDirMarker {
+  v: 1; instanceId: string;
+  ownerPid: number; ownerStartTime: string; ownerUid: number;
+  /** Provenance of ownerPid/ownerStartTime (Dot 89). Absent on
+   *  markers written before this field existed: cleanup skips
+   *  those (provenance unknown), it does not delete. */
+  bootId?: string; pidNsInode?: string;
+  agentPid?: number; agentStartTime?: string; agentUid?: number;
+  agentCmdline?: string;
+}
+
+export function writeAgentDirMarker(
+  dir: string,
+  agentPid?: number,
+  procRoot = "/proc",
+): void {
+  try {
+    const self = readProcIdentity(process.pid, procRoot);
+    const agent = agentPid ? readProcIdentity(agentPid, procRoot) : null;
+    const provenance = readProcProvenance(procRoot);
+    const marker: AgentDirMarker = {
+      v: 1, instanceId: RELAY_INSTANCE_ID,
+      ownerPid: process.pid,
+      ownerStartTime: self?.startTime ?? "",
+      ownerUid: self?.uid ?? (typeof process.getuid === "function" ? process.getuid() : -1),
+      ...(provenance ? { bootId: provenance.bootId, pidNsInode: provenance.pidNsInode } : {}),
+      ...(agentPid ? { agentPid } : {}),
+      ...(agent ? { agentStartTime: agent.startTime, agentUid: agent.uid, agentCmdline: agent.cmdline } : {}),
+    };
+    writeFileSync(join(dir, "owner.json"), JSON.stringify(marker), { mode: 0o600 });
+  } catch {}
+}
 
 /** nobody uid/gid used for Pi when the parent can drop privileges. */
 export const PI_NOBODY_UID = 65534;
@@ -360,6 +484,7 @@ interface AgentRecord {
   seenActionBlocks: Set<string>;
   timeoutTimer?: ReturnType<typeof setTimeout>;
   finished: boolean;
+  lastActivityAt: number;
 }
 
 export interface AgentManagerOptions {
@@ -374,6 +499,11 @@ export interface AgentManagerOptions {
   requireIsolation?: boolean;
   /** Explicit degraded same-user opt-in (default env LUMA_AGENT_ALLOW_DEGRADED). */
   allowDegraded?: boolean;
+  /** Kill berjalan agent with no output/activity this long (env AGENT_STUCK_MS, default 180s; 0=off). */
+  stuckMs?: number;
+  watchdogMs?: number;
+  onQueueWait?: (ms: number) => void;
+  onStuckKilled?: () => void;
 }
 
 const LOG_TAIL_CAP = 64 * 1024;
@@ -393,6 +523,11 @@ export class AgentManager {
   readonly #agents = new Map<string, AgentRecord>();
   readonly #queue: string[] = [];
   readonly #spawnKeys = new Map<string, { agentId: string; at: number }>();
+  readonly #stuckMs: number;
+  readonly #onQueueWait?: (ms: number) => void;
+  readonly #onStuckKilled?: () => void;
+  #watchdog?: ReturnType<typeof setInterval>;
+  #shuttingDown = false;
 
   constructor(options: AgentManagerOptions = {}) {
     this.#log = options.log ?? ((line) => console.log(line));
@@ -414,6 +549,41 @@ export class AgentManager {
     const policy = piIsolationPolicyFromEnv(process.env);
     this.#requireIsolation = options.requireIsolation ?? policy.requireIsolation;
     this.#allowDegraded = options.allowDegraded ?? policy.allowDegraded;
+    this.#stuckMs = options.stuckMs ?? envInt("AGENT_STUCK_MS") ?? 180_000;
+    this.#onQueueWait = options.onQueueWait;
+    this.#onStuckKilled = options.onStuckKilled;
+    if (this.#stuckMs > 0) {
+      this.#watchdog = setInterval(
+        () => this.#checkStuck(),
+        options.watchdogMs ?? Math.min(15_000, Math.max(250, this.#stuckMs / 4)),
+      );
+      this.#watchdog.unref?.();
+    }
+  }
+
+  /** Stuck detection: berjalan, no pending client action, silent too long. */
+  #checkStuck(now = Date.now()) {
+    if (this.#shuttingDown) return;
+    for (const a of [...this.#agents.values()]) {
+      if (a.finished || a.status !== "berjalan" || a.pending.size > 0) continue;
+      if (now - a.lastActivityAt < this.#stuckMs) continue;
+      this.#appendLog(a, "[agent] terdeteksi macet (tanpa aktivitas), menghentikan");
+      this.#onStuckKilled?.();
+      this.#killGroup(a);
+      this.#finish(a, "gagal", undefined, "agent_macet");
+    }
+  }
+
+  /** SIGTERM/shutdown: kill every process group, drop queue, stop watchdog. */
+  shutdown() {
+    this.#shuttingDown = true;
+    if (this.#watchdog) clearInterval(this.#watchdog);
+    this.#queue.length = 0;
+    for (const a of [...this.#agents.values()]) {
+      if (a.finished) continue;
+      this.#killGroup(a);
+      this.#finish(a, "dihentikan", undefined, "server_berhenti");
+    }
   }
 
   /** Agents actually running (berjalan). Queued agents are separate. */
@@ -492,6 +662,7 @@ export class AgentManager {
       assistantText: "",
       seenActionBlocks: new Set(),
       finished: false,
+      lastActivityAt: now,
     };
     this.#agents.set(id, record);
     if (key) this.#spawnKeys.set(key, { agentId: id, at: now });
@@ -638,11 +809,14 @@ export class AgentManager {
 
   /** Start queued agents FIFO while a concurrency slot is free. */
   #pumpQueue() {
+    if (this.#shuttingDown) return;
     while (this.activeCount < this.#maxConcurrent && this.#queue.length) {
       const id = this.#queue.shift() as string;
       const record = this.#agents.get(id);
       if (!record || record.finished || record.status !== "antre") continue;
       record.startedAt = Date.now();
+      record.lastActivityAt = record.startedAt;
+      this.#onQueueWait?.(record.startedAt - (record.queuedAt ?? record.createdAt));
       try {
         this.#start(record, record.brief, record.snapshot);
       } catch (error) {
@@ -675,6 +849,7 @@ export class AgentManager {
   }
 
   #appendLog(a: AgentRecord, line: string) {
+    a.lastActivityAt = Date.now();
     a.logTail = (a.logTail + line + "\n").slice(-LOG_TAIL_CAP);
     this.#emit(a, { type: "log", line });
   }
@@ -689,6 +864,7 @@ export class AgentManager {
         chmodSync(d, 0o700); // private per-task dirs
       } catch {}
     }
+    writeAgentDirMarker(a.dir);
 
     const baseUrl = process.env.BRAIN_BASE_URL ?? "http://9router:20128/v1";
     const model = process.env.BRAIN_MODEL ?? "glm/glm-5.3-flash";
@@ -811,6 +987,9 @@ export class AgentManager {
       ...(plan.uid !== undefined ? { uid: plan.uid, gid: plan.gid } : {}),
     });
     a.child = child;
+    a.lastActivityAt = Date.now();
+    try { writeFileSync(join(a.dir, "pid"), String(child.pid ?? "")); } catch {}
+    if (child.pid) writeAgentDirMarker(a.dir, child.pid);
     a.status = "berjalan";
     this.#emit(a, { type: "status", status: a.status });
     this.#log(
@@ -1121,4 +1300,85 @@ function clampInt(
 ): number {
   if (value === undefined || !Number.isFinite(value)) return fallback;
   return Math.max(min, Math.min(max, Math.floor(value)));
+}
+
+/**
+ * Startup orphan cleanup (Dot PR#5 — fail-safe, no-signal):
+ * - Only dirs with a valid owner.json marker are touched; unmarked
+ *   or malformed dirs are left alone (ownership unproven).
+ * - Provenance first (Dot 89): the marker's boot_id + pid-namespace
+ *   inode must match this process's. Mismatch or unknown (marker
+ *   predates provenance, current provenance unreadable) = skip:
+ *   pid/starttime from another boot or pid namespace are not
+ *   comparable, so nothing is proven either way.
+ * - Process incarnation is pid+starttime ONLY. Same pid+starttime
+ *   with a changed cmdline or uid is the SAME process (exec /
+ *   setuid), not pid reuse — keep the dir. A process is proven
+ *   dead only when its identity is verified "absent", or "present"
+ *   with a DIFFERENT starttime (pid verified reused). Identity
+ *   "unknown" (unreadable/unparseable /proc) proves nothing — skip:
+ *   no signal, no delete. Retried next startup.
+ * - Cleanup NEVER signals by numeric pid. Even a fully verified
+ *   identity match races with pid reuse between check and kill
+ *   (no pidfd binding here), so signalling is removed entirely:
+ *   a verified-live orphan agent keeps its dir and is left to exit
+ *   on its own (RPC stdin EOF when the relay died, provider/run
+ *   timeouts); a later startup removes the dir once owner and
+ *   agent are each proven absent or starttime-reused. An
+ *   incomplete agent marker also keeps the dir.
+ * Returns dirs cleaned.
+ */
+export function cleanupOrphanAgentDirs(
+  baseDir = "/tmp",
+  opts: {
+    procRoot?: string;
+    selfPid?: number;
+  } = {},
+): number {
+  const procRoot = opts.procRoot ?? "/proc";
+  const selfPid = opts.selfPid ?? process.pid;
+  let names: string[] = [];
+  try { names = readdirSync(baseDir); } catch { return 0; }
+  const provenance = readProcProvenance(procRoot);
+  if (!provenance) return 0; // provenance unknown — delete nothing
+  // Proven dead iff absent, or present with a different starttime.
+  // Same starttime = same incarnation however cmdline/uid changed.
+  const provenDead = (result: ProcIdentityResult, startTime: string) =>
+    result.kind === "absent" ||
+    (result.kind === "present" && result.identity.startTime !== startTime);
+  let cleaned = 0;
+  for (const name of names) {
+    if (!name.startsWith("luma-agent-")) continue;
+    const dir = join(baseDir, name);
+    let marker: AgentDirMarker;
+    try {
+      if (!lstatSync(dir).isDirectory()) continue;
+      marker = JSON.parse(readFileSync(join(dir, "owner.json"), "utf8"));
+    } catch { continue; }
+    if (
+      marker?.v !== 1 || !marker.instanceId ||
+      !Number.isInteger(marker.ownerPid) || marker.ownerPid <= 1 ||
+      !marker.ownerStartTime
+    ) continue; // ownership unproven / uncertain
+    if (
+      marker.bootId !== provenance.bootId ||
+      marker.pidNsInode !== provenance.pidNsInode
+    ) continue; // provenance mismatch/unknown — not comparable
+    if (marker.ownerPid === selfPid) continue; // our own active dir
+    const owner = readProcIdentityResult(marker.ownerPid, procRoot);
+    if (!provenDead(owner, marker.ownerStartTime)) continue;
+    // Owner proven dead (absent, or pid starttime verified reused).
+    if (marker.agentPid !== undefined) {
+      const pid = marker.agentPid;
+      if (
+        !Number.isInteger(pid) || pid <= 1 || pid === selfPid ||
+        !marker.agentStartTime
+      ) continue; // incomplete agent marker — identity unproven
+      const agent = readProcIdentityResult(pid, procRoot);
+      if (!provenDead(agent, marker.agentStartTime)) continue;
+      // Agent absent or pid starttime verified reused — remove dir.
+    }
+    try { rmSync(dir, { recursive: true, force: true }); cleaned += 1; } catch {}
+  }
+  return cleaned;
 }

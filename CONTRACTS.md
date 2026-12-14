@@ -58,7 +58,24 @@ start automatically when a slot frees; Stop works for queued too.
   error?, files, pendingActions}
   status: antre|menunggu|berjalan|selesai|gagal|dihentikan.
 - `GET /healthz` also reports agentsActive (berjalan), agentsQueued
-  (antre), agentsMaxConcurrent.
+  (antre), agentsMaxConcurrent, telemetry summary.
+- `GET /api/metrics` (login): counters only — sessions/reconnects,
+  voice idle/max closes, queue-wait + turn-latency p95, errorsByCode.
+- Voice guardrails: `LUMA_VOICE_IDLE_MS` (120s) / `LUMA_VOICE_MAX_MS`
+  (15m) close with `sesi_idle` / `sesi_batas_waktu`.
+- Agent recovery: `AGENT_STUCK_MS` watchdog kills silent berjalan
+  agents (`agent_macet`, pending client action exempt); shutdown
+  kills all process groups; startup orphan-dir cleanup never
+  signals by numeric pid (check/kill pid-reuse race, no pidfd
+  binding): a dir is removed only when the marker provenance
+  (boot_id + pid-namespace inode) matches this process and owner
+  and agent are each proven dead — /proc identity verified absent
+  or present with a different starttime (pid reused). Same
+  pid+starttime with changed cmdline/uid is the same process
+  (exec/setuid), not reuse. Provenance mismatch/unknown, unknown
+  (unreadable/unparseable) identity, or a verified-live orphan
+  agent keeps the dir for a later
+  startup, the orphan exiting via RPC stdin EOF/timeouts.
 - `GET /api/agent/:id/events` -> SSE stream of
   {type:"log", line} | {type:"status", status} |
   {type:"action", action} | {type:"done", result} .
