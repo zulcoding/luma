@@ -35,6 +35,7 @@ import { APP_PAGE_HTML } from "./app-page.ts";
 import { TEST_PAGE_HTML } from "./test-page.ts";
 import { createAuthGate } from "./auth.ts";
 import { AgentManager } from "./agent.ts";
+import { Telemetry } from "./telemetry.ts";
 import { randomUUID } from "node:crypto";
 
 /** 16 kHz mono PCM16 = 32,000 bytes/sec; cap a single frame at ~4 s. */
@@ -64,6 +65,11 @@ export interface RelayServerOptions {
   agentMaxConcurrent?: number;
   /** FIFO queue cap beyond concurrency; default env AGENT_MAX_QUEUED or 32. */
   agentMaxQueued?: number;
+  /** Voice idle close (env LUMA_VOICE_IDLE_MS, default 120s; 0=off). */
+  voiceIdleMs?: number;
+  /** Voice max duration / cost cap (env LUMA_VOICE_MAX_MS, default 15m; 0=off). */
+  voiceMaxMs?: number;
+  agentStuckMs?: number;
 }
 
 export interface RelayStats {
@@ -107,6 +113,10 @@ interface SessionData {
   >;
   /** Agent event subscriptions to drop when the socket closes. */
   agentUnsubs: Set<() => void>;
+  idleTimer?: ReturnType<typeof setTimeout>;
+  maxTimer?: ReturnType<typeof setTimeout>;
+  lastUserTurnAtMs?: number;
+  ws?: { send: (d: string) => void; close: (c?: number, r?: string) => void };
 }
 
 export interface RelayServer {
@@ -130,11 +140,17 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       nodeEnv: options.nodeEnv ?? process.env.NODE_ENV,
     },
   );
+  const telemetry = new Telemetry();
+  const voiceIdleMs = options.voiceIdleMs ?? envMs("LUMA_VOICE_IDLE_MS", 120_000);
+  const voiceMaxMs = options.voiceMaxMs ?? envMs("LUMA_VOICE_MAX_MS", 900_000);
   const agents = new AgentManager({
     log,
     runner: options.agentRunner,
     maxConcurrent: options.agentMaxConcurrent,
     maxQueued: options.agentMaxQueued,
+    stuckMs: options.agentStuckMs,
+    onQueueWait: (ms) => telemetry.recordQueueWait(ms),
+    onStuckKilled: () => { telemetry.agentsStuckKilled += 1; telemetry.recordError("agent_macet"); },
   });
   const sessions = new Set<SessionData>();
   let nextId = 1;
@@ -166,7 +182,39 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     code: string,
     message: string,
   ) {
+    telemetry.recordError(code);
     send(ws, { type: "error", code, message });
+  }
+
+  function clearVoiceTimers(session: SessionData) {
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    if (session.maxTimer) clearTimeout(session.maxTimer);
+    session.idleTimer = session.maxTimer = undefined;
+  }
+
+  /** Cost guardrail: idle (no speech/turn/tool) or max-duration close. */
+  function armVoiceTimers(session: SessionData) {
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    if (voiceIdleMs > 0) {
+      session.idleTimer = setTimeout(() => void closeVoice(session, "idle"), voiceIdleMs);
+      session.idleTimer.unref?.();
+    }
+  }
+  function armVoiceTimersIfAudible(session: SessionData, chunk: Uint8Array) {
+    const samples = new Int16Array(chunk.buffer, chunk.byteOffset, Math.floor(chunk.byteLength / 2));
+    for (let i = 0; i < samples.length; i += 16) {
+      if (Math.abs(samples[i]!) > 300) { armVoiceTimers(session); return; }
+    }
+  }
+  async function closeVoice(session: SessionData, why: "idle" | "max") {
+    if (session.machine.state !== "active" || !session.ws) return;
+    if (why === "idle") telemetry.voiceIdleCloses += 1; else telemetry.voiceMaxCloses += 1;
+    log(`[relay] session ${session.id} voice ${why} timeout, closing (cost guardrail)`);
+    sendError(session.ws, why === "idle" ? "sesi_idle" : "sesi_batas_waktu",
+      why === "idle" ? "Sesi suara ditutup karena tidak ada aktivitas." : "Sesi suara mencapai batas durasi. Mulai panggilan baru bila perlu.");
+    await beginClose(session);
+    send(session.ws, { type: "session.closed", message: "Sesi suara ditutup." });
+    try { session.ws.close(1000, why === "idle" ? "voice idle" : "voice max duration"); } catch {}
   }
 
   /** Idempotent upstream close; safe to call from stop + close paths. */
@@ -198,7 +246,9 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     if (session.machine.state === "closing") {
       session.machine.transition("closed");
     }
+    clearVoiceTimers(session);
     if (sessions.delete(session)) {
+      telemetry.sessionsStopped += 1;
       stoppedCount += 1;
       log(
         `[relay] session ${session.id} stopped (started=${startedCount} stopped=${stoppedCount} active=${sessions.size}) ` +
@@ -269,6 +319,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
           pesan: "Agen gagal dimulai. Coba lagi sebentar.",
         };
       }
+      telemetry.agentsSpawned += 1;
       const agentId = spawned.agentId;
       log(
         `[relay] session ${session.id} voice spawn_agent agent=${agentId} status=${spawned.status}`,
@@ -465,7 +516,26 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
           agentsActive: agents.activeCount,
           agentsQueued: agents.queuedCount,
           agentsMaxConcurrent: agents.maxConcurrent,
+          telemetry: {
+            sessionsStarted: telemetry.sessionsStarted,
+            sessionsStopped: telemetry.sessionsStopped,
+            reconnects: telemetry.reconnects,
+            errorsTotal: telemetry.errorsTotal,
+          },
         });
+      }
+
+      // Detailed metrics: auth required, counters only.
+      if (req.method === "GET" && url.pathname === "/api/metrics") {
+        if (!gate.configured) return Response.json({ error: "gerbang_belum_siap" }, { status: 503 });
+        if (!gate.isAuthed(req)) return Response.json({ error: "belum_login" }, { status: 401 });
+        return Response.json(telemetry.snapshot({
+          activeSessions: sessions.size,
+          agentsActive: agents.activeCount,
+          agentsQueued: agents.queuedCount,
+          agentsMaxConcurrent: agents.maxConcurrent,
+          voiceIdleMs, voiceMaxMs,
+        }));
       }
 
       // Access gate (CONTRACTS.md section 1). Login/status/logout are
@@ -543,8 +613,10 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
             idempotencyKey,
           });
           if ("error" in spawned && !("agentId" in spawned)) {
+            telemetry.recordError(spawned.error);
             return Response.json({ error: spawned.error }, { status: 429 });
           }
+          if (!spawned.duplicate) telemetry.agentsSpawned += 1;
           if (spawned.status === "gagal" && !spawned.duplicate) {
             return Response.json(
               {
@@ -859,6 +931,9 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       open(ws) {
         const session = ws.data as SessionData;
         sessions.add(session);
+        session.ws = ws as SessionData["ws"];
+        if (telemetry.sessionsStopped > 0) telemetry.reconnects += 1;
+        telemetry.sessionsStarted += 1;
         startedCount += 1;
         log(
           `[relay] session ${session.id} connected (started=${startedCount} stopped=${stoppedCount} active=${sessions.size})`,
@@ -910,6 +985,8 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
             const v = Math.abs(samples[i]!);
             if (v > session.micPeak) session.micPeak = v;
           }
+          // Reset idle only on audible frames in this chunk:
+          armVoiceTimersIfAudible(session, chunk);
           session.upstream.sendAudio(chunk);
           return;
         }
@@ -977,6 +1054,13 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
                       mapped.final,
                     );
                     session.turnsOut += 1;
+                    armVoiceTimers(session);
+                    if (mapped.speaker === "Anda" && mapped.final) {
+                      session.lastUserTurnAtMs = Date.now();
+                    } else if (mapped.speaker === "Luma" && session.lastUserTurnAtMs) {
+                      telemetry.recordTurnLatency(Date.now() - session.lastUserTurnAtMs);
+                      session.lastUserTurnAtMs = undefined;
+                    }
                     send(ws, mapped);
                   }
                 },
@@ -1088,6 +1172,12 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
             }
             session.startedAtMs = Date.now();
             session.machine.transition("active");
+            telemetry.voiceSessionsStarted += 1;
+            armVoiceTimers(session);
+            if (voiceMaxMs > 0) {
+              session.maxTimer = setTimeout(() => void closeVoice(session, "max"), voiceMaxMs);
+              session.maxTimer.unref?.();
+            }
             send(ws, {
               type: "status",
               status: "terhubung",
@@ -1135,6 +1225,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       active: sessions.size,
     }),
     stop: async () => {
+      agents.shutdown();
       for (const session of [...sessions]) {
         await beginClose(session).catch(() => {});
         finalizeClose(session);
@@ -1142,4 +1233,11 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       server.stop(true);
     },
   };
+}
+
+function envMs(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
 }

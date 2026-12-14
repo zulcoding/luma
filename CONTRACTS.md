@@ -58,7 +58,14 @@ start automatically when a slot frees; Stop works for queued too.
   error?, files, pendingActions}
   status: antre|menunggu|berjalan|selesai|gagal|dihentikan.
 - `GET /healthz` also reports agentsActive (berjalan), agentsQueued
-  (antre), agentsMaxConcurrent.
+  (antre), agentsMaxConcurrent, telemetry summary.
+- `GET /api/metrics` (login): counters only — sessions/reconnects,
+  voice idle/max closes, queue-wait + turn-latency p95, errorsByCode.
+- Voice guardrails: `LUMA_VOICE_IDLE_MS` (120s) / `LUMA_VOICE_MAX_MS`
+  (15m) close with `sesi_idle` / `sesi_batas_waktu`.
+- Agent recovery: `AGENT_STUCK_MS` watchdog kills silent berjalan
+  agents (`agent_macet`, pending client action exempt); shutdown
+  kills all process groups; startup orphan-dir cleanup.
 - `GET /api/agent/:id/events` -> SSE stream of
   {type:"log", line} | {type:"status", status} |
   {type:"action", action} | {type:"done", result} .

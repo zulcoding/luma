@@ -360,6 +360,7 @@ interface AgentRecord {
   seenActionBlocks: Set<string>;
   timeoutTimer?: ReturnType<typeof setTimeout>;
   finished: boolean;
+  lastActivityAt: number;
 }
 
 export interface AgentManagerOptions {
@@ -374,6 +375,11 @@ export interface AgentManagerOptions {
   requireIsolation?: boolean;
   /** Explicit degraded same-user opt-in (default env LUMA_AGENT_ALLOW_DEGRADED). */
   allowDegraded?: boolean;
+  /** Kill berjalan agent with no output/activity this long (env AGENT_STUCK_MS, default 180s; 0=off). */
+  stuckMs?: number;
+  watchdogMs?: number;
+  onQueueWait?: (ms: number) => void;
+  onStuckKilled?: () => void;
 }
 
 const LOG_TAIL_CAP = 64 * 1024;
@@ -393,6 +399,11 @@ export class AgentManager {
   readonly #agents = new Map<string, AgentRecord>();
   readonly #queue: string[] = [];
   readonly #spawnKeys = new Map<string, { agentId: string; at: number }>();
+  readonly #stuckMs: number;
+  readonly #onQueueWait?: (ms: number) => void;
+  readonly #onStuckKilled?: () => void;
+  #watchdog?: ReturnType<typeof setInterval>;
+  #shuttingDown = false;
 
   constructor(options: AgentManagerOptions = {}) {
     this.#log = options.log ?? ((line) => console.log(line));
@@ -414,6 +425,41 @@ export class AgentManager {
     const policy = piIsolationPolicyFromEnv(process.env);
     this.#requireIsolation = options.requireIsolation ?? policy.requireIsolation;
     this.#allowDegraded = options.allowDegraded ?? policy.allowDegraded;
+    this.#stuckMs = options.stuckMs ?? envInt("AGENT_STUCK_MS") ?? 180_000;
+    this.#onQueueWait = options.onQueueWait;
+    this.#onStuckKilled = options.onStuckKilled;
+    if (this.#stuckMs > 0) {
+      this.#watchdog = setInterval(
+        () => this.#checkStuck(),
+        options.watchdogMs ?? Math.min(15_000, Math.max(250, this.#stuckMs / 4)),
+      );
+      this.#watchdog.unref?.();
+    }
+  }
+
+  /** Stuck detection: berjalan, no pending client action, silent too long. */
+  #checkStuck(now = Date.now()) {
+    if (this.#shuttingDown) return;
+    for (const a of [...this.#agents.values()]) {
+      if (a.finished || a.status !== "berjalan" || a.pending.size > 0) continue;
+      if (now - a.lastActivityAt < this.#stuckMs) continue;
+      this.#appendLog(a, "[agent] terdeteksi macet (tanpa aktivitas), menghentikan");
+      this.#onStuckKilled?.();
+      this.#killGroup(a);
+      this.#finish(a, "gagal", undefined, "agent_macet");
+    }
+  }
+
+  /** SIGTERM/shutdown: kill every process group, drop queue, stop watchdog. */
+  shutdown() {
+    this.#shuttingDown = true;
+    if (this.#watchdog) clearInterval(this.#watchdog);
+    this.#queue.length = 0;
+    for (const a of [...this.#agents.values()]) {
+      if (a.finished) continue;
+      this.#killGroup(a);
+      this.#finish(a, "dihentikan", undefined, "server_berhenti");
+    }
   }
 
   /** Agents actually running (berjalan). Queued agents are separate. */
@@ -492,6 +538,7 @@ export class AgentManager {
       assistantText: "",
       seenActionBlocks: new Set(),
       finished: false,
+      lastActivityAt: now,
     };
     this.#agents.set(id, record);
     if (key) this.#spawnKeys.set(key, { agentId: id, at: now });
@@ -638,11 +685,14 @@ export class AgentManager {
 
   /** Start queued agents FIFO while a concurrency slot is free. */
   #pumpQueue() {
+    if (this.#shuttingDown) return;
     while (this.activeCount < this.#maxConcurrent && this.#queue.length) {
       const id = this.#queue.shift() as string;
       const record = this.#agents.get(id);
       if (!record || record.finished || record.status !== "antre") continue;
       record.startedAt = Date.now();
+      record.lastActivityAt = record.startedAt;
+      this.#onQueueWait?.(record.startedAt - (record.queuedAt ?? record.createdAt));
       try {
         this.#start(record, record.brief, record.snapshot);
       } catch (error) {
@@ -675,6 +725,7 @@ export class AgentManager {
   }
 
   #appendLog(a: AgentRecord, line: string) {
+    a.lastActivityAt = Date.now();
     a.logTail = (a.logTail + line + "\n").slice(-LOG_TAIL_CAP);
     this.#emit(a, { type: "log", line });
   }
@@ -811,6 +862,8 @@ export class AgentManager {
       ...(plan.uid !== undefined ? { uid: plan.uid, gid: plan.gid } : {}),
     });
     a.child = child;
+    a.lastActivityAt = Date.now();
+    try { writeFileSync(join(a.dir, "pid"), String(child.pid ?? "")); } catch {}
     a.status = "berjalan";
     this.#emit(a, { type: "status", status: a.status });
     this.#log(
@@ -1121,4 +1174,34 @@ function clampInt(
 ): number {
   if (value === undefined || !Number.isFinite(value)) return fallback;
   return Math.max(min, Math.min(max, Math.floor(value)));
+}
+
+/**
+ * Startup orphan cleanup: per-task dirs left by a crashed/killed
+ * previous relay process. Kills the recorded process group (pid
+ * file written at spawn) and removes the dir. Only luma-agent-*
+ * dirs under baseDir are touched. Returns dirs cleaned.
+ */
+export function cleanupOrphanAgentDirs(
+  baseDir = "/tmp",
+  kill: (pid: number) => void = (pid) => {
+    try { process.kill(-pid, "SIGTERM"); } catch {
+      try { process.kill(pid, "SIGTERM"); } catch {}
+    }
+  },
+): number {
+  let names: string[] = [];
+  try { names = readdirSync(baseDir); } catch { return 0; }
+  let cleaned = 0;
+  for (const name of names) {
+    if (!name.startsWith("luma-agent-")) continue;
+    const dir = join(baseDir, name);
+    try {
+      if (!lstatSync(dir).isDirectory()) continue;
+      const pid = Number(readFileSync(join(dir, "pid"), "utf8").trim());
+      if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) kill(pid);
+    } catch {}
+    try { rmSync(dir, { recursive: true, force: true }); cleaned += 1; } catch {}
+  }
+  return cleaned;
 }

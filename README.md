@@ -62,7 +62,18 @@ content, resumption handles, and credentials never are.
 `GET /healthz` returns
 `{"ok":true,"activeSessions":n,"upstream":"mock"|"gemini",...}` plus
 brain/gate status and agent counts (`agentsActive` running,
-`agentsQueued` antre, `agentsMaxConcurrent`).
+`agentsQueued` antre, `agentsMaxConcurrent`) plus a telemetry summary
+(sessions started/stopped, reconnects, errors total).
+`GET /api/metrics` (login required) returns structured counters:
+sessions/reconnects, voice idle/max closes, agent queue-wait and
+turn-latency p50/p95/max, errors by code — counts only, never
+transcript/secrets. Voice cost guardrails: idle close
+(`LUMA_VOICE_IDLE_MS`, default 120s, audible frames/turns reset it)
+and max duration (`LUMA_VOICE_MAX_MS`, default 15m). Pi crash
+recovery: stuck watchdog (`AGENT_STUCK_MS`, default 180s silent =
+killed `agent_macet`), shutdown kills all process groups, startup
+cleans orphan `/tmp/luma-agent-*` dirs + recorded pid groups.
+Mock soak: `bun scripts/soak-test.ts [seconds] [concurrency]`.
 
 ### Client-side implications
 
