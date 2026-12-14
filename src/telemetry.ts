@@ -10,7 +10,7 @@ export class Telemetry {
   readonly startedAt = Date.now();
   sessionsStarted = 0;
   sessionsStopped = 0;
-  /** WS sessions opened after at least one prior session closed. */
+  /** Same auth-session token returning after its socket closed. */
   reconnects = 0;
   voiceSessionsStarted = 0;
   voiceIdleCloses = 0;

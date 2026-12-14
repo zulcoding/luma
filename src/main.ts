@@ -45,7 +45,7 @@ if (upstreamName === "gemini") {
 
 const orphans = cleanupOrphanAgentDirs();
 if (orphans) console.log(`[relay] orphan agent dirs cleaned=${orphans}`);
-const relay = createRelayServer({ port, hostname, allowedOrigins, upstream });
+const relay = createRelayServer({ port, hostname, allowedOrigins, upstream, orphansCleaned: orphans });
 console.log(
   `[relay] listening on ws://${relay.hostname}:${relay.port}/ws upstream=${upstream.name}`,
 );

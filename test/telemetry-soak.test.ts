@@ -100,16 +100,102 @@ describe("voice cost guardrails", () => {
 });
 
 describe("crash recovery", () => {
-  test("orphan dirs cleaned, pid group killed, others untouched", () => {
+  // Fake /proc identity for cleanup tests.
+  function fakeProc(root: string, pid: number, start: string, uid: number, cmd: string) {
+    const d = join(root, String(pid)); mkdirSync(d, { recursive: true });
+    const rest = ["S", ...Array(18).fill("0"), start, "0", "0"].join(" ");
+    writeFileSync(join(d, "stat"), `${pid} (proc) ${rest}`);
+    writeFileSync(join(d, "status"), `Name:\tproc\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`);
+    writeFileSync(join(d, "cmdline"), cmd.split(" ").join("\0") + "\0");
+  }
+  function agentDir(base: string, name: string, marker: unknown) {
+    const dir = join(base, name); mkdirSync(dir);
+    if (marker !== null) writeFileSync(join(dir, "owner.json"), JSON.stringify(marker));
+    return dir;
+  }
+  const deadOwner = { v: 1, instanceId: "inst-dead", ownerPid: 41001, ownerStartTime: "111", ownerUid: 1000 };
+
+  test("orphan: verified agent identity killed, dir cleaned, others untouched", () => {
     const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
-    const orphan = join(base, "luma-agent-abc123");
-    mkdirSync(orphan); writeFileSync(join(orphan, "pid"), "424242");
+    const proc = mkdtempSync(join(tmpdir(), "luma-proc-"));
+    fakeProc(proc, 42001, "222", 1000, "pi --mode rpc");
+    const orphan = agentDir(base, "luma-agent-abc123", {
+      ...deadOwner, agentPid: 42001, agentStartTime: "222", agentUid: 1000,
+      agentCmdline: "pi --mode rpc",
+    });
     const keep = join(base, "lainnya"); mkdirSync(keep);
     const killed: number[] = [];
-    expect(cleanupOrphanAgentDirs(base, (pid) => killed.push(pid))).toBe(1);
-    expect(killed).toEqual([424242]);
+    expect(cleanupOrphanAgentDirs(base, { kill: (pid) => killed.push(pid), procRoot: proc })).toBe(1);
+    expect(killed).toEqual([42001]);
     expect(existsSync(orphan)).toBe(false);
     expect(existsSync(keep)).toBe(true);
+  });
+
+  test("orphan: stale PID reuse never signalled (starttime/cmdline/uid mismatch)", () => {
+    for (const [start, uid, cmd] of [
+      ["999", 1000, "pi --mode rpc"],   // reused pid, new starttime
+      ["222", 1000, "postgres -D /data"], // different program
+      ["222", 0, "pi --mode rpc"],      // different uid
+    ] as const) {
+      const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
+      const proc = mkdtempSync(join(tmpdir(), "luma-proc-"));
+      fakeProc(proc, 42001, start, uid, cmd);
+      agentDir(base, "luma-agent-stale1", {
+        ...deadOwner, agentPid: 42001, agentStartTime: "222", agentUid: 1000,
+        agentCmdline: "pi --mode rpc",
+      });
+      const killed: number[] = [];
+      cleanupOrphanAgentDirs(base, { kill: (pid) => killed.push(pid), procRoot: proc });
+      expect(killed).toEqual([]);
+    }
+  });
+
+  test("orphan: active other instance untouched; unmarked dir untouched", () => {
+    const base = mkdtempSync(join(tmpdir(), "luma-orphan-"));
+    const proc = mkdtempSync(join(tmpdir(), "luma-proc-"));
+    fakeProc(proc, 41002, "333", 1000, "bun src/main.ts"); // live owner
+    fakeProc(proc, 42002, "444", 1000, "pi --mode rpc");
+    const active = agentDir(base, "luma-agent-active", {
+      v: 1, instanceId: "inst-other", ownerPid: 41002, ownerStartTime: "333",
+      ownerUid: 1000, agentPid: 42002, agentStartTime: "444", agentUid: 1000,
+      agentCmdline: "pi --mode rpc",
+    });
+    const unmarked = agentDir(base, "luma-agent-legacy", null);
+    writeFileSync(join(unmarked, "pid"), "42002");
+    const killed: number[] = [];
+    expect(cleanupOrphanAgentDirs(base, { kill: (pid) => killed.push(pid), procRoot: proc })).toBe(0);
+    expect(killed).toEqual([]);
+    expect(existsSync(active)).toBe(true);
+    expect(existsSync(unmarked)).toBe(true);
+  });
+
+  test("orphansCleaned wired into telemetry/metrics + healthz", async () => {
+    const server = start({ orphansCleaned: 3 });
+    const base = `http://127.0.0.1:${server.port}`;
+    const cookie = await cookieFor(base);
+    const metrics = await (await fetch(`${base}/api/metrics`, { headers: { cookie } })).json();
+    expect(metrics.agents.orphansCleaned).toBe(3);
+    const health = await (await fetch(`${base}/healthz`)).json();
+    expect(health.telemetry.orphansCleaned).toBe(3);
+  });
+
+  test("reconnect metric: only same session token returning counts", async () => {
+    const server = start();
+    const base = `http://127.0.0.1:${server.port}`;
+    const cookieA = await cookieFor(base);
+    const cookieB = await cookieFor(base);
+    const reconnects = async () =>
+      (await (await fetch(`${base}/healthz`)).json()).telemetry.reconnects;
+    const a1 = await connect(server.port, cookieA); a1.ws.close();
+    await Bun.sleep(150);
+    const b1 = await connect(server.port, cookieB); // different client: no count
+    await Bun.sleep(50);
+    expect(await reconnects()).toBe(0);
+    b1.ws.close(); await Bun.sleep(150);
+    const a2 = await connect(server.port, cookieA); // same token returns
+    await Bun.sleep(50);
+    expect(await reconnects()).toBe(1);
+    a2.ws.close();
   });
 
   test("stuck agent killed by watchdog", async () => {

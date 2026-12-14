@@ -33,10 +33,10 @@ import type {
 } from "./upstream.ts";
 import { APP_PAGE_HTML } from "./app-page.ts";
 import { TEST_PAGE_HTML } from "./test-page.ts";
-import { createAuthGate } from "./auth.ts";
+import { createAuthGate, parseCookies, SESSION_COOKIE } from "./auth.ts";
 import { AgentManager } from "./agent.ts";
 import { Telemetry } from "./telemetry.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 /** 16 kHz mono PCM16 = 32,000 bytes/sec; cap a single frame at ~4 s. */
 export const MAX_AUDIO_FRAME_BYTES = 128 * 1024;
@@ -70,6 +70,8 @@ export interface RelayServerOptions {
   /** Voice max duration / cost cap (env LUMA_VOICE_MAX_MS, default 15m; 0=off). */
   voiceMaxMs?: number;
   agentStuckMs?: number;
+  /** Orphan agent dirs cleaned at startup (main.ts) -> telemetry. */
+  orphansCleaned?: number;
 }
 
 export interface RelayStats {
@@ -113,6 +115,8 @@ interface SessionData {
   >;
   /** Agent event subscriptions to drop when the socket closes. */
   agentUnsubs: Set<() => void>;
+  /** Hash of the auth session token (never the token itself). */
+  clientKey?: string;
   idleTimer?: ReturnType<typeof setTimeout>;
   maxTimer?: ReturnType<typeof setTimeout>;
   lastUserTurnAtMs?: number;
@@ -141,6 +145,11 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     },
   );
   const telemetry = new Telemetry();
+  telemetry.orphansCleaned = Math.max(0, Math.floor(options.orphansCleaned ?? 0));
+  // True-reconnect tracking (Dot PR#5 P3): per auth-session-token
+  // hash, count a reconnect only when the SAME token returns after
+  // its previous socket closed. New/different clients never count.
+  const clientSessions = new Map<string, { active: number; stopped: boolean }>();
   const voiceIdleMs = options.voiceIdleMs ?? envMs("LUMA_VOICE_IDLE_MS", 120_000);
   const voiceMaxMs = options.voiceMaxMs ?? envMs("LUMA_VOICE_MAX_MS", 900_000);
   const agents = new AgentManager({
@@ -249,6 +258,10 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
     clearVoiceTimers(session);
     if (sessions.delete(session)) {
       telemetry.sessionsStopped += 1;
+      if (session.clientKey) {
+        const entry = clientSessions.get(session.clientKey);
+        if (entry) { entry.active = Math.max(0, entry.active - 1); entry.stopped = true; }
+      }
       stoppedCount += 1;
       log(
         `[relay] session ${session.id} stopped (started=${startedCount} stopped=${stoppedCount} active=${sessions.size}) ` +
@@ -520,6 +533,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
             sessionsStarted: telemetry.sessionsStarted,
             sessionsStopped: telemetry.sessionsStopped,
             reconnects: telemetry.reconnects,
+            orphansCleaned: telemetry.orphansCleaned,
             errorsTotal: telemetry.errorsTotal,
           },
         });
@@ -905,8 +919,12 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         return new Response("Belum login.", { status: 401 });
       }
 
+      const rawToken = parseCookies(req)[SESSION_COOKIE];
       const session: SessionData = {
         id: nextId++,
+        clientKey: rawToken
+          ? createHash("sha256").update(rawToken).digest("hex")
+          : undefined,
         machine: new SessionStateMachine(),
         startedAtMs: Date.now(),
         upstream: null,
@@ -932,7 +950,19 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         const session = ws.data as SessionData;
         sessions.add(session);
         session.ws = ws as SessionData["ws"];
-        if (telemetry.sessionsStopped > 0) telemetry.reconnects += 1;
+        if (session.clientKey) {
+          const entry = clientSessions.get(session.clientKey) ??
+            { active: 0, stopped: false };
+          if (entry.stopped && entry.active === 0) telemetry.reconnects += 1;
+          entry.active += 1;
+          clientSessions.set(session.clientKey, entry);
+          if (clientSessions.size > 1000) {
+            for (const [k, v] of clientSessions) {
+              if (v.active === 0) clientSessions.delete(k);
+              if (clientSessions.size <= 1000) break;
+            }
+          }
+        }
         telemetry.sessionsStarted += 1;
         startedCount += 1;
         log(

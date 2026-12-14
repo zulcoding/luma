@@ -96,6 +96,57 @@ export function stripHostPaths(text: string): string {
 }
 import { randomUUID } from "node:crypto";
 
+/** Identity of this relay process instance (Dot PR#5 P1). Stable
+ * across restarts only if operator sets LUMA_INSTANCE_ID; otherwise
+ * per-process. Written into every agent dir marker so startup
+ * cleanup can prove ownership and detect a still-active owner. */
+export const RELAY_INSTANCE_ID =
+  process.env.LUMA_INSTANCE_ID?.trim() || randomUUID();
+
+export interface ProcIdentity { cmdline: string; startTime: string; uid: number }
+
+/** Read /proc identity; null when process gone or unreadable. */
+export function readProcIdentity(pid: number, procRoot = "/proc"): ProcIdentity | null {
+  try {
+    const stat = readFileSync(join(procRoot, String(pid), "stat"), "utf8");
+    const close = stat.lastIndexOf(")");
+    if (close < 0) return null;
+    const fields = stat.slice(close + 2).split(" ");
+    const startTime = fields[19]; // field 22 overall
+    if (!startTime || !/^\d+$/.test(startTime)) return null;
+    const status = readFileSync(join(procRoot, String(pid), "status"), "utf8");
+    const uid = Number(/^Uid:\s*(\d+)/m.exec(status)?.[1]);
+    if (!Number.isInteger(uid)) return null;
+    const cmdline = readFileSync(join(procRoot, String(pid), "cmdline"), "utf8")
+      .split("\0").filter(Boolean).join(" ");
+    if (!cmdline) return null;
+    return { cmdline, startTime, uid };
+  } catch { return null; }
+}
+
+export interface AgentDirMarker {
+  v: 1; instanceId: string;
+  ownerPid: number; ownerStartTime: string; ownerUid: number;
+  agentPid?: number; agentStartTime?: string; agentUid?: number;
+  agentCmdline?: string;
+}
+
+export function writeAgentDirMarker(dir: string, agentPid?: number): void {
+  try {
+    const self = readProcIdentity(process.pid);
+    const agent = agentPid ? readProcIdentity(agentPid) : null;
+    const marker: AgentDirMarker = {
+      v: 1, instanceId: RELAY_INSTANCE_ID,
+      ownerPid: process.pid,
+      ownerStartTime: self?.startTime ?? "",
+      ownerUid: self?.uid ?? (typeof process.getuid === "function" ? process.getuid() : -1),
+      ...(agentPid ? { agentPid } : {}),
+      ...(agent ? { agentStartTime: agent.startTime, agentUid: agent.uid, agentCmdline: agent.cmdline } : {}),
+    };
+    writeFileSync(join(dir, "owner.json"), JSON.stringify(marker), { mode: 0o600 });
+  } catch {}
+}
+
 /** nobody uid/gid used for Pi when the parent can drop privileges. */
 export const PI_NOBODY_UID = 65534;
 export const PI_NOBODY_GID = 65534;
@@ -740,6 +791,7 @@ export class AgentManager {
         chmodSync(d, 0o700); // private per-task dirs
       } catch {}
     }
+    writeAgentDirMarker(a.dir);
 
     const baseUrl = process.env.BRAIN_BASE_URL ?? "http://9router:20128/v1";
     const model = process.env.BRAIN_MODEL ?? "glm/glm-5.3-flash";
@@ -864,6 +916,7 @@ export class AgentManager {
     a.child = child;
     a.lastActivityAt = Date.now();
     try { writeFileSync(join(a.dir, "pid"), String(child.pid ?? "")); } catch {}
+    if (child.pid) writeAgentDirMarker(a.dir, child.pid);
     a.status = "berjalan";
     this.#emit(a, { type: "status", status: a.status });
     this.#log(
@@ -1177,30 +1230,70 @@ function clampInt(
 }
 
 /**
- * Startup orphan cleanup: per-task dirs left by a crashed/killed
- * previous relay process. Kills the recorded process group (pid
- * file written at spawn) and removes the dir. Only luma-agent-*
- * dirs under baseDir are touched. Returns dirs cleaned.
+ * Startup orphan cleanup (Dot PR#5 P1 — fail-safe):
+ * - Only dirs with a valid owner.json marker are touched; unmarked
+ *   or malformed dirs are left alone (ownership unproven).
+ * - If the marker owner relay process is still alive with matching
+ *   pid+starttime+uid, the dir belongs to an ACTIVE instance
+ *   (possibly another one sharing /tmp) — skip entirely.
+ * - The agent process is signalled ONLY when /proc identity fully
+ *   matches the marker (pid + starttime + uid + cmdline). PID reuse,
+ *   missing fields, or unreadable /proc => uncertain => no signal.
+ *   The dir itself is still removed once the owner is proven dead.
+ * Returns dirs cleaned.
  */
 export function cleanupOrphanAgentDirs(
   baseDir = "/tmp",
-  kill: (pid: number) => void = (pid) => {
+  opts: {
+    kill?: (pid: number) => void;
+    procRoot?: string;
+    selfPid?: number;
+  } = {},
+): number {
+  const kill = opts.kill ?? ((pid: number) => {
     try { process.kill(-pid, "SIGTERM"); } catch {
       try { process.kill(pid, "SIGTERM"); } catch {}
     }
-  },
-): number {
+  });
+  const procRoot = opts.procRoot ?? "/proc";
+  const selfPid = opts.selfPid ?? process.pid;
   let names: string[] = [];
   try { names = readdirSync(baseDir); } catch { return 0; }
   let cleaned = 0;
   for (const name of names) {
     if (!name.startsWith("luma-agent-")) continue;
     const dir = join(baseDir, name);
+    let marker: AgentDirMarker;
     try {
       if (!lstatSync(dir).isDirectory()) continue;
-      const pid = Number(readFileSync(join(dir, "pid"), "utf8").trim());
-      if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) kill(pid);
-    } catch {}
+      marker = JSON.parse(readFileSync(join(dir, "owner.json"), "utf8"));
+    } catch { continue; }
+    if (
+      marker?.v !== 1 || !marker.instanceId ||
+      !Number.isInteger(marker.ownerPid) || marker.ownerPid <= 1 ||
+      !marker.ownerStartTime || !Number.isInteger(marker.ownerUid)
+    ) continue; // ownership unproven / uncertain
+    if (marker.ownerPid === selfPid) continue; // our own active dir
+    const owner = readProcIdentity(marker.ownerPid, procRoot);
+    if (
+      owner && owner.startTime === marker.ownerStartTime &&
+      owner.uid === marker.ownerUid
+    ) continue; // active instance (ours or another) — hands off
+    // Owner proven dead (gone, or pid reused by a different process).
+    const pid = marker.agentPid;
+    if (
+      Number.isInteger(pid) && (pid as number) > 1 && pid !== selfPid &&
+      marker.agentStartTime && Number.isInteger(marker.agentUid) &&
+      marker.agentCmdline
+    ) {
+      const agent = readProcIdentity(pid as number, procRoot);
+      if (
+        agent && agent.startTime === marker.agentStartTime &&
+        agent.uid === marker.agentUid &&
+        agent.cmdline === marker.agentCmdline
+      ) kill(pid as number);
+      // else: stale/reused/uncertain pid — never signal.
+    }
     try { rmSync(dir, { recursive: true, force: true }); cleaned += 1; } catch {}
   }
   return cleaned;
