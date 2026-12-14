@@ -49,7 +49,9 @@ export function parseCookies(req: Request): Record<string, string> {
   for (const part of header.split(";")) {
     const eq = part.indexOf("=");
     if (eq <= 0) continue;
-    out[part.slice(0, eq).trim()] = part.slice(eq + 1).trim();
+    const name = part.slice(0, eq).trim();
+    if (!name) continue;
+    out[name] = part.slice(eq + 1).trim();
   }
   return out;
 }
