@@ -11,16 +11,16 @@
  * SECURITY: the API key is read from the server process environment
  * (GEMINI_API_KEY) only. It is never logged, never sent to the client,
  * and no key literal exists in this codebase. Session-resumption
- * handles likewise never leave this module and are never logged.
+ * handles stay in connector memory and are sent only in replacement
+ * upstream setup messages; they are never logged.
  *
  * STATUS: voice path verified against the real Google endpoint
  * (setupComplete, greeting, two-way audio/transcription). Function
  * calling (tools in setup, toolCall parsing, toolResponse) follows
  * the documented Live shape but is NOT yet verified against the real
  * endpoint — confirm on first deploy E2E that the model emits
- * toolCall and accepts toolResponse. Session resumption is NOT
- * implemented: GoAway is surfaced for a clean session close,
- * resumption updates are noted (metadata only) and discarded.
+ * toolCall and accepts toolResponse. GoAway resumption is covered by
+ * local relay tests and still needs real-endpoint verification.
  */
 
 import type { UpstreamTurnInput } from "./contract.ts";
@@ -372,6 +372,7 @@ export function buildGeminiSetupMessage(
   const instruction =
     nonEmpty(opts.systemInstruction) ?? DEFAULT_SYSTEM_INSTRUCTION;
   const voice = nonEmpty(opts.voice);
+  const sessionResumption: { handle?: string } = {};
 
   return {
     setup: {
@@ -390,6 +391,7 @@ export function buildGeminiSetupMessage(
       },
       inputAudioTranscription: {},
       outputAudioTranscription: {},
+      sessionResumption,
       tools: LUMA_LIVE_TOOLS,
       systemInstruction: {
         parts: [
@@ -463,8 +465,8 @@ export interface GeminiServerEvents {
   /** Upstream will disconnect soon; timeLeft is its estimate, if given. */
   goAway: { timeLeft: string | undefined } | undefined;
   /**
-   * Session-resumption update metadata. The handle itself is discarded
-   * here and never exposed, logged, or stored (resumption unimplemented).
+   * Session-resumption update metadata. The parser result never exposes
+   * the handle itself.
    */
   sessionResumptionUpdate:
     | { resumable: boolean | undefined; hasHandle: boolean }
@@ -495,6 +497,20 @@ function toTurn(
 }
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function getServerContent(root: Record<string, unknown>): Record<string, unknown> {
+  const content = root.serverContent;
+  return typeof content === "object" && content !== null
+    ? content as Record<string, unknown>
+    : root;
+}
+
+function getResumptionUpdate(root: Record<string, unknown>) {
+  const update = root.sessionResumptionUpdate ?? getServerContent(root).sessionResumptionUpdate;
+  return typeof update === "object" && update !== null
+    ? update as Record<string, unknown>
+    : undefined;
+}
 
 function decodeAudioPart(part: Record<string, unknown>): Uint8Array | null {
   const inline =
@@ -535,10 +551,7 @@ export function parseGeminiServerEvents(data: unknown): GeminiServerEvents {
   };
   if (typeof data !== "object" || data === null) return events;
   const root = data as Record<string, unknown>;
-  const content =
-    typeof root.serverContent === "object" && root.serverContent !== null
-      ? (root.serverContent as Record<string, unknown>)
-      : root;
+  const content = getServerContent(root);
 
   events.turnComplete = content.turnComplete === true;
   events.interrupted = content.interrupted === true;
@@ -575,15 +588,13 @@ export function parseGeminiServerEvents(data: unknown): GeminiServerEvents {
     };
   }
 
-  const resumption = (root.sessionResumptionUpdate ??
-    content.sessionResumptionUpdate) as Record<string, unknown> | undefined;
-  if (resumption && typeof resumption === "object") {
+  const resumption = getResumptionUpdate(root);
+  if (resumption) {
     events.sessionResumptionUpdate = {
       resumable:
         typeof resumption.resumable === "boolean"
           ? resumption.resumable
           : undefined,
-      // Presence only — the handle value is deliberately discarded.
       hasHandle:
         typeof resumption.newHandle === "string" &&
         resumption.newHandle.length > 0,
@@ -631,6 +642,17 @@ export function parseGeminiServerMessage(data: unknown): UpstreamTurnInput[] {
 // Connector
 // ---------------------------------------------------------------------------
 
+const RESUMPTION_TIMEOUT_MS = 5_000;
+
+type PendingInput =
+  | { type: "audio"; chunk: Uint8Array }
+  | { type: "text"; text: string };
+
+interface GeminiConnection {
+  socket: WebSocket;
+  ready: boolean;
+}
+
 export class GeminiUpstreamConnector implements UpstreamConnector {
   readonly name = "gemini";
   readonly #config: ResolvedGeminiConfig;
@@ -657,201 +679,240 @@ export class GeminiUpstreamConnector implements UpstreamConnector {
       );
     }
 
-    // TODO (real-endpoint verification): confirm auth transport
-    // (API-key header vs. ephemeral-token query parameter). The key
-    // must never appear in logs; do not log the URL or headers.
-    const socket = new WebSocket(endpoint, {
-      // Bun-specific WebSocket option; ignored by spec-compliant clients.
-      headers: { "x-goog-api-key": apiKey },
-    } as unknown as string[]);
-
     let closed = false;
-    let setupComplete = false;
-    let upstreamMessages = 0;
-    const pendingAudio: Uint8Array[] = [];
-    const pendingTexts: string[] = [];
+    let active: GeminiConnection;
+    let replacement: GeminiConnection | undefined;
+    let latestHandle: string | undefined;
+    let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+    let unsettledToolBatches = 0;
+    const pendingInputs: PendingInput[] = [];
 
-    const closeSocket = async (): Promise<void> => {
+    const sendInput = (socket: WebSocket, input: PendingInput) => {
+      const message = input.type === "audio"
+        ? encodeGeminiAudioMessage(input.chunk)
+        : encodeGeminiTextMessage(input.text);
+      socket.send(JSON.stringify(message));
+    };
+
+    const forwardInput = (input: PendingInput) => {
       if (closed) return;
-      closed = true;
-      pendingAudio.length = 0;
-      pendingTexts.length = 0;
+      if (!replacement && active.ready && active.socket.readyState === WebSocket.OPEN) {
+        sendInput(active.socket, input);
+        return;
+      }
+      const limit = input.type === "audio" ? 50 : 5;
+      const sameType = (pending: PendingInput) => pending.type === input.type;
+      if (pendingInputs.filter(sameType).length === limit) {
+        pendingInputs.splice(pendingInputs.findIndex(sameType), 1);
+      }
+      pendingInputs.push(input);
+    };
+
+    const closeConnection = (connection: GeminiConnection) => {
       try {
-        socket.close(1000, "session stop");
+        connection.socket.close(1000, "session stop");
       } catch {
         // Already closed; nothing to leak.
       }
     };
 
-    socket.addEventListener("open", () => {
-      this.#log(`[gemini] upstream open, sending setup model=${model}`);
-      socket.send(
-        JSON.stringify(
-          buildGeminiSetupMessage(model, { language, systemInstruction, voice }),
-        ),
-      );
-      // Audio is buffered until setupComplete: sending realtimeInput
-      // before the setup acknowledgement silently wedges the session
-      // (verified 2026-12-12: setup alone gets setupComplete instantly,
-      // setup + immediate audio gets zero messages back).
-    });
-    socket.addEventListener("message", (event) => {
-      void (async () => {
-        let text: string;
-        try {
-          if (typeof event.data === "string") {
-            text = event.data;
-          } else if (event.data instanceof Blob) {
-            text = await event.data.text();
-          } else if (event.data instanceof ArrayBuffer) {
-            text = new TextDecoder().decode(event.data);
-          } else if (event.data instanceof Uint8Array) {
-            // Bun's WebSocket client delivers binary frames as
-            // Uint8Array — this is the shape Gemini messages take.
-            text = new TextDecoder().decode(event.data);
-          } else {
-            this.#log(
-              `[gemini] upstream message unknown data shape: ${Object.prototype.toString.call(event.data)}`,
-            );
-            return;
-          }
-        } catch (error) {
-          this.#log(
-            `[gemini] upstream message read failed: ${error instanceof Error ? error.message : String(error)}`,
-          );
-          return;
-        }
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(text);
-        } catch {
-          this.#log("[gemini] upstream non-JSON frame");
-          return; // Non-JSON upstream frame; nothing to forward.
-        }
-        upstreamMessages += 1;
-        const keys =
-          typeof parsed === "object" && parsed !== null
-            ? Object.keys(parsed as Record<string, unknown>).join(",")
-            : typeof parsed;
-        if (upstreamMessages <= 5 || keys.includes("setupComplete")) {
-          this.#log(`[gemini] upstream message #${upstreamMessages} keys=${keys}`);
-        }
-        if (
-          !setupComplete &&
-          typeof parsed === "object" &&
-          parsed !== null &&
-          "setupComplete" in (parsed as Record<string, unknown>)
-        ) {
-          setupComplete = true;
-          this.#log(
-            `[gemini] setupComplete; flushing ${pendingAudio.length} buffered chunks, sending greeting trigger`,
-          );
-          for (const chunk of pendingAudio.splice(0)) {
-            socket.send(JSON.stringify(encodeGeminiAudioMessage(chunk)));
-          }
-          // Luma greets first — also proves the output path end-to-end
-          // independent of microphone/VAD.
-          socket.send(
-            JSON.stringify(
-              encodeGeminiTextMessage(
-                "Sapa saya dengan singkat dalam Bahasa Indonesia dan tanyakan apa yang bisa kamu bantu.",
-              ),
-            ),
-          );
-          for (const text of pendingTexts.splice(0)) {
-            socket.send(JSON.stringify(encodeGeminiTextMessage(text)));
-          }
-        }
-        const events = parseGeminiServerEvents(parsed);
-        for (const turn of events.turns) callbacks.onTurn(turn);
-        for (const chunk of events.audio) callbacks.onAudio?.(chunk);
-        if (events.interrupted) callbacks.onInterrupted?.();
-        if (events.turnComplete) callbacks.onTurnComplete?.();
-        if (events.toolCallCancellationIds.length > 0) {
-          // Graceful: log count only, never crash, nothing to undo
-          // server-side (spawned agents keep running; client is told
-          // via agent.done as usual).
-          this.#log(
-            `[gemini] toolCallCancellation ids=${events.toolCallCancellationIds.length}`,
-          );
-          callbacks.onToolCallCancellation?.(events.toolCallCancellationIds);
-        }
-        for (const call of events.toolCalls) {
-          this.#log(`[gemini] toolCall name=${call.name}`);
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      latestHandle = undefined;
+      clearTimeout(resumeTimer);
+      pendingInputs.length = 0;
+      if (replacement) closeConnection(replacement);
+      replacement = undefined;
+      closeConnection(active);
+    };
+
+    const isActive = (connection: GeminiConnection) =>
+      !closed && !replacement && active === connection;
+
+    const fallBack = (timeLeft: string | undefined) => {
+      void close();
+      callbacks.onGoAway?.(timeLeft);
+    };
+
+    const resume = (timeLeft: string | undefined) => {
+      if (unsettledToolBatches > 0) {
+        this.#log("[gemini] upstream resumption skipped: unsettled tool calls");
+        fallBack(timeLeft);
+        return;
+      }
+      const handle = latestHandle;
+      if (!handle) {
+        fallBack(timeLeft);
+        return;
+      }
+      const remaining = timeLeft && /^\d+(\.\d{1,9})?s$/.test(timeLeft)
+        ? Number(timeLeft.slice(0, -1)) * 1_000
+        : RESUMPTION_TIMEOUT_MS;
+      if (remaining === 0) {
+        this.#log("[gemini] upstream resumption skipped: no time left");
+        fallBack(timeLeft);
+        return;
+      }
+      latestHandle = undefined;
+      try {
+        replacement = connect(handle, timeLeft);
+      } catch {
+        this.#log("[gemini] upstream resumption failed to connect");
+        fallBack(timeLeft);
+        return;
+      }
+      this.#log("[gemini] upstream resumption started");
+      resumeTimer = setTimeout(() => {
+        this.#log("[gemini] upstream resumption setup timed out");
+        fallBack(timeLeft);
+      }, Math.min(remaining, RESUMPTION_TIMEOUT_MS));
+      resumeTimer.unref?.();
+    };
+
+    const sendToolResults = async (connection: GeminiConnection, calls: UpstreamToolCall[]) => {
+      unsettledToolBatches += 1;
+      try {
+        for (const call of calls) {
+          if (!isActive(connection)) return;
           let response: UpstreamToolResult;
           try {
             response = callbacks.onToolCall
               ? await callbacks.onToolCall(call)
-              : {
-                  status: "gagal",
-                  pesan: "Alat belum tersedia di server.",
-                };
+              : { status: "gagal", pesan: "Alat belum tersedia di server." };
           } catch {
             response = {
               status: "gagal",
               pesan: "Alat gagal dijalankan. Coba lagi sebentar.",
             };
           }
-          if (!closed && socket.readyState === WebSocket.OPEN) {
-            socket.send(
-              JSON.stringify(
-                buildGeminiToolResponseMessage([
-                  { id: call.id, name: call.name, response },
-                ]),
-              ),
-            );
+          if (!isActive(connection) || connection.socket.readyState !== WebSocket.OPEN) return;
+          connection.socket.send(JSON.stringify(buildGeminiToolResponseMessage([
+            { id: call.id, name: call.name, response },
+          ])));
+        }
+      } finally {
+        unsettledToolBatches -= 1;
+      }
+    };
+
+    const connect = (handle?: string, timeLeft?: string): GeminiConnection => {
+      const socket = new WebSocket(endpoint, {
+        headers: { "x-goog-api-key": apiKey },
+      } as unknown as string[]);
+      socket.binaryType = "arraybuffer";
+      const connection: GeminiConnection = { socket, ready: false };
+      const failed = (event: "error" | "close") => {
+        if (closed) return;
+        if (replacement === connection) {
+          this.#log("[gemini] upstream resumption setup failed");
+          fallBack(timeLeft);
+        } else if (isActive(connection)) {
+          if (event === "close") callbacks.onClose();
+          else callbacks.onError(new Error("Koneksi suara terputus."));
+        }
+      };
+
+      socket.addEventListener("open", () => {
+        const setupHandle = handle;
+        handle = undefined;
+        if (closed) return;
+        this.#log(`[gemini] upstream open, sending setup model=${model}`);
+        const message = buildGeminiSetupMessage(model, { language, systemInstruction, voice });
+        if (setupHandle !== undefined) message.setup.sessionResumption.handle = setupHandle;
+        try {
+          socket.send(JSON.stringify(message));
+        } catch {
+          failed("error");
+        }
+      }, { once: true });
+
+      socket.addEventListener("message", (event) => {
+        if (!isActive(connection) && (closed || replacement !== connection)) return;
+        const data = event.data;
+        let parsed: unknown;
+        try {
+          const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+          parsed = JSON.parse(text);
+        } catch {
+          this.#log("[gemini] upstream unreadable frame");
+          return;
+        }
+        if (typeof parsed !== "object" || parsed === null) return;
+        const root = parsed as Record<string, unknown>;
+        if (!connection.ready && typeof root.setupComplete === "object" && root.setupComplete !== null) {
+          const resumed = replacement === connection;
+          try {
+            for (const input of pendingInputs.splice(0)) sendInput(socket, input);
+            if (!resumed) {
+              socket.send(JSON.stringify(encodeGeminiTextMessage(
+                "Sapa saya dengan singkat dalam Bahasa Indonesia dan tanyakan apa yang bisa kamu bantu.",
+              )));
+            }
+          } catch {
+            failed("error");
+            return;
+          }
+          connection.ready = true;
+          if (resumed) {
+            const previous = active;
+            active = connection;
+            replacement = undefined;
+            clearTimeout(resumeTimer);
+            closeConnection(previous);
+            this.#log("[gemini] upstream resumption complete");
+          } else {
+            this.#log("[gemini] upstream setupComplete; sent greeting trigger");
           }
         }
+
+        const events = parseGeminiServerEvents(root);
+        if (events.goAway && !connection.ready) {
+          if (replacement === connection) failed("close");
+          else fallBack(events.goAway.timeLeft);
+          return;
+        }
+        if (!connection.ready) return;
         if (events.sessionResumptionUpdate) {
-          // Metadata only; handle already discarded by the parser.
+          const update = getResumptionUpdate(root);
+          latestHandle = update?.resumable === true && typeof update.newHandle === "string"
+            ? update.newHandle || undefined
+            : undefined;
           callbacks.onSessionResumptionUpdate?.(events.sessionResumptionUpdate);
         }
+        for (const turn of events.turns) callbacks.onTurn(turn);
+        for (const chunk of events.audio) callbacks.onAudio?.(chunk);
+        if (events.interrupted) callbacks.onInterrupted?.();
+        if (events.turnComplete) callbacks.onTurnComplete?.();
+        if (events.toolCallCancellationIds.length > 0) {
+          this.#log(`[gemini] toolCallCancellation ids=${events.toolCallCancellationIds.length}`);
+          callbacks.onToolCallCancellation?.(events.toolCallCancellationIds);
+        }
         if (events.goAway) {
-          if (callbacks.onGoAway) {
-            // Server logs it and closes the session cleanly.
-            callbacks.onGoAway(events.goAway.timeLeft);
-          } else {
-            await closeSocket();
-          }
+          resume(events.goAway.timeLeft);
+          return;
         }
-      })();
-    });
-    socket.addEventListener("error", () => {
-      this.#log("[gemini] upstream socket error");
-      if (!closed) {
-        callbacks.onError(new Error("Koneksi suara terputus."));
-      }
-    });
-    socket.addEventListener("close", (event) => {
-      this.#log(
-        `[gemini] upstream close code=${event.code} reason=${event.reason || "(none)"} ` +
-          `setupComplete=${setupComplete} messages=${upstreamMessages}`,
-      );
-      if (!closed) callbacks.onClose();
-    });
+        if (events.toolCalls.length > 0) {
+          this.#log(`[gemini] toolCalls count=${events.toolCalls.length}`);
+          void sendToolResults(connection, events.toolCalls);
+        }
+      });
+      socket.addEventListener("error", () => failed("error"));
+      socket.addEventListener("close", (event) => {
+        handle = undefined;
+        this.#log(`[gemini] upstream close code=${event.code} setupComplete=${connection.ready}`);
+        failed("close");
+      });
+      return connection;
+    };
 
+    active = connect();
     return {
-      sendAudio: (chunk: Uint8Array) => {
-        if (closed) return;
-        if (setupComplete && socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify(encodeGeminiAudioMessage(chunk)));
-        } else {
-          pendingAudio.push(chunk);
-          // Cap pre-setup buffer at ~5 s of audio; drop oldest.
-          while (pendingAudio.length > 50) pendingAudio.shift();
-        }
-      },
+      sendAudio: (chunk: Uint8Array) => forwardInput({ type: "audio", chunk }),
       sendText: (text: string) => {
-        if (closed || !text.trim()) return;
-        if (setupComplete && socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify(encodeGeminiTextMessage(text)));
-        } else {
-          // Same pre-setup wedge as audio: queue until setupComplete.
-          pendingTexts.push(text);
-          while (pendingTexts.length > 5) pendingTexts.shift();
-        }
+        if (text.trim()) forwardInput({ type: "text", text });
       },
-      close: closeSocket,
+      close,
     };
   }
 }

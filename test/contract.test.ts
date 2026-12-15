@@ -390,7 +390,7 @@ describe("Gemini server-message parsing (full Live events)", () => {
     expect(events.audio[1]).toEqual(new Uint8Array([0, 0])); // odd byte dropped
   });
 
-  test("interruption, GoAway, resumption update (handle discarded)", () => {
+  test("interruption, GoAway, resumption update (metadata only)", () => {
     const interrupted = parseGeminiServerEvents({
       serverContent: { interrupted: true },
     });
@@ -406,7 +406,7 @@ describe("Gemini server-message parsing (full Live events)", () => {
       resumable: true,
       hasHandle: true,
     });
-    // The handle value must not survive parsing anywhere.
+    // The exported parser never returns the handle value.
     expect(JSON.stringify(resumption)).not.toContain("handle-rahasia");
   });
 
