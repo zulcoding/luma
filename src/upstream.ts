@@ -38,16 +38,15 @@ export interface UpstreamCallbacks {
   /** Luma finished speaking the current turn. */
   onTurnComplete?: () => void;
   /**
-   * Upstream announced it will disconnect soon (Live GoAway).
+   * Upstream announced a disconnect (Live GoAway) that the connector
+   * could not resume. The relay closes the client session cleanly.
    * `timeLeft` is the upstream's own estimate (e.g. "5s"), when given.
-   * The server logs it and closes the session cleanly; session
-   * resumption is NOT implemented yet.
    */
   onGoAway?: (timeLeft: string | undefined) => void;
   /**
    * Upstream sent a session-resumption update. Only metadata is passed
-   * through — the resumption handle itself never leaves the connector,
-   * is never logged, and resumption is not implemented yet.
+   * through — the resumption handle is private to the connector and
+   * is only sent in the replacement upstream setup.
    */
   onSessionResumptionUpdate?: (info: {
     resumable: boolean | undefined;

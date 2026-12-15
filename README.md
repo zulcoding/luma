@@ -53,12 +53,15 @@ little-endian** — Luma's spoken reply, streamed as it is generated.
 Session lifecycle is a strict state machine — `connecting → active →
 closing → closed` (plus `connecting → closing` if the client leaves
 before starting). Invalid transitions are errors, never silent no-ops.
-Client disconnect or `session.stop` closes the upstream Live session
-exactly once; an upstream **GoAway** (server about to disconnect) is
-logged and closed cleanly the same way (error + `session.closed`,
-close code 1012; client falls back to Simulasi — session resumption is
-not implemented yet). Session start/stop counts are logged; transcript
-content, resumption handles, and credentials never are.
+Client disconnect or `session.stop` closes the upstream Live session.
+On **GoAway**, the Gemini connector uses its latest resumable checkpoint
+to open a replacement socket. It buffers audio and text until the
+replacement acknowledges setup, then switches sockets without restarting
+the client session or replaying the greeting. If no current resumable
+checkpoint exists or setup fails or times out (at most five seconds), the
+relay sends an error and `session.closed` (close code 1012), and the
+client falls back to Simulasi. Session start/stop counts are logged;
+transcript content, resumption handles, and credentials never are.
 `GET /healthz` returns
 `{"ok":true,"activeSessions":n,"upstream":"mock"|"gemini",...}` plus
 brain/gate status and agent counts (`agentsActive` running,
@@ -269,10 +272,13 @@ made from this code. On first real connection, confirm:
   name / language pinning),
 - interim/final transcription semantics and audio chunking/rate,
 - interruption + turn-complete signalling in practice,
-- **session resumption** — currently unimplemented: GoAway closes the
-  session cleanly (client falls back to Simulasi) and resumption
-  handles are discarded, never logged or stored. Implement before
-  relying on calls longer than one Live session/connection limit.
+- **session resumption** — the [Live WebSocket API reference](https://ai.google.dev/api/live)
+  documents `setup.sessionResumption: {}` to opt in, `newHandle` in
+  resumable updates, and `setup.sessionResumption.handle` to reconnect.
+  The relay tests this against a local mock. Verify on a real call past
+  10 minutes that context, audio, transcription, and tools survive GoAway.
+  Context window compression stays off: it changes retained context and
+  is separate from reconnecting the socket. Existing voice limits still apply.
 - then run the E2E scenarios: Terhubung → Anda/Luma interim/final +
   spoken reply → barge-in flush → Koneksi terputus / fallback Simulasi
   → transcript card persists across reload.

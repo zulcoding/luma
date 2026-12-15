@@ -10,9 +10,8 @@
  *   user-facing text is Bahasa Indonesia. Transcript content and
  *   credentials are never logged.
  * - Client disconnect or session.stop closes the upstream session
- *   cleanly; sessions are tracked and counted, never leaked. An
- *   upstream GoAway is logged and closed cleanly the same way
- *   (session resumption is not implemented yet).
+ *   cleanly; sessions are tracked and counted, never leaked. If an
+ *   upstream GoAway cannot be resumed, the relay falls back cleanly.
  */
 
 import {
@@ -1110,14 +1109,9 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
                     send(ws, { type: "turn.complete" });
                   }
                 },
-                onGoAway: (timeLeft) => {
-                  // Upstream will disconnect soon. Log (no content, no
-                  // credentials) and close cleanly; the client falls
-                  // back to Simulasi. Resumption is not implemented yet.
+                onGoAway: () => {
                   log(
-                    `[relay] session ${session.id} upstream goAway` +
-                      (timeLeft ? ` timeLeft=${timeLeft}` : "") +
-                      "; closing cleanly",
+                    `[relay] session ${session.id} upstream goAway could not resume; closing cleanly`,
                   );
                   if (session.machine.state !== "active") return;
                   void (async () => {
@@ -1142,8 +1136,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
                   // Metadata only — the handle never reaches this layer.
                   log(
                     `[relay] session ${session.id} resumption update ` +
-                      `resumable=${String(info.resumable)} hasHandle=${info.hasHandle} ` +
-                      "(resumption not implemented)",
+                      `resumable=${String(info.resumable)} hasHandle=${info.hasHandle}`,
                   );
                 },
                 onToolCall: (call) => handleVoiceToolCall(ws, session, call),
