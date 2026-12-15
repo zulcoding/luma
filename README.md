@@ -55,12 +55,15 @@ closing → closed` (plus `connecting → closing` if the client leaves
 before starting). Invalid transitions are errors, never silent no-ops.
 Client disconnect or `session.stop` closes the upstream Live session.
 On **GoAway**, the Gemini connector uses its latest resumable checkpoint
-to open a replacement socket. It buffers audio and text until the
-replacement acknowledges setup, then switches sockets without restarting
-the client session or replaying the greeting. If no current resumable
-checkpoint exists or setup fails or times out (at most five seconds), the
-relay sends an error and `session.closed` (close code 1012), and the
-client falls back to Simulasi. Session start/stop counts are logged;
+to open a replacement socket. It buffers audio and text in arrival order
+until the replacement acknowledges setup, then switches sockets without
+restarting the client session or replaying the greeting. Any update that
+isn't resumable or doesn't include a nonempty handle discards the previous
+checkpoint rather than rolling back to it. The relay falls back to Simulasi
+with an error and `session.closed` (close code 1012) if there's no current
+checkpoint, no time left, an unsettled tool call, or setup fails or times
+out (at most five seconds). A tool already running may finish, but the
+connector does not retry it. Session start/stop counts are logged;
 transcript content, resumption handles, and credentials never are.
 `GET /healthz` returns
 `{"ok":true,"activeSessions":n,"upstream":"mock"|"gemini",...}` plus

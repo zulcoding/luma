@@ -644,6 +644,10 @@ export function parseGeminiServerMessage(data: unknown): UpstreamTurnInput[] {
 
 const RESUMPTION_TIMEOUT_MS = 5_000;
 
+type PendingInput =
+  | { type: "audio"; chunk: Uint8Array }
+  | { type: "text"; text: string };
+
 interface GeminiConnection {
   socket: WebSocket;
   ready: boolean;
@@ -680,8 +684,29 @@ export class GeminiUpstreamConnector implements UpstreamConnector {
     let replacement: GeminiConnection | undefined;
     let latestHandle: string | undefined;
     let resumeTimer: ReturnType<typeof setTimeout> | undefined;
-    const pendingAudio: Uint8Array[] = [];
-    const pendingTexts: string[] = [];
+    let unsettledToolBatches = 0;
+    const pendingInputs: PendingInput[] = [];
+
+    const sendInput = (socket: WebSocket, input: PendingInput) => {
+      const message = input.type === "audio"
+        ? encodeGeminiAudioMessage(input.chunk)
+        : encodeGeminiTextMessage(input.text);
+      socket.send(JSON.stringify(message));
+    };
+
+    const forwardInput = (input: PendingInput) => {
+      if (closed) return;
+      if (!replacement && active.ready && active.socket.readyState === WebSocket.OPEN) {
+        sendInput(active.socket, input);
+        return;
+      }
+      const limit = input.type === "audio" ? 50 : 5;
+      const sameType = (pending: PendingInput) => pending.type === input.type;
+      if (pendingInputs.filter(sameType).length === limit) {
+        pendingInputs.splice(pendingInputs.findIndex(sameType), 1);
+      }
+      pendingInputs.push(input);
+    };
 
     const closeConnection = (connection: GeminiConnection) => {
       try {
@@ -696,8 +721,7 @@ export class GeminiUpstreamConnector implements UpstreamConnector {
       closed = true;
       latestHandle = undefined;
       clearTimeout(resumeTimer);
-      pendingAudio.length = 0;
-      pendingTexts.length = 0;
+      pendingInputs.length = 0;
       if (replacement) closeConnection(replacement);
       replacement = undefined;
       closeConnection(active);
@@ -712,15 +736,25 @@ export class GeminiUpstreamConnector implements UpstreamConnector {
     };
 
     const resume = (timeLeft: string | undefined) => {
+      if (unsettledToolBatches > 0) {
+        this.#log("[gemini] upstream resumption skipped: unsettled tool calls");
+        fallBack(timeLeft);
+        return;
+      }
       const handle = latestHandle;
       if (!handle) {
         fallBack(timeLeft);
         return;
       }
-      latestHandle = undefined;
       const remaining = timeLeft && /^\d+(\.\d{1,9})?s$/.test(timeLeft)
         ? Number(timeLeft.slice(0, -1)) * 1_000
         : RESUMPTION_TIMEOUT_MS;
+      if (remaining === 0) {
+        this.#log("[gemini] upstream resumption skipped: no time left");
+        fallBack(timeLeft);
+        return;
+      }
+      latestHandle = undefined;
       try {
         replacement = connect(handle, timeLeft);
       } catch {
@@ -737,24 +771,28 @@ export class GeminiUpstreamConnector implements UpstreamConnector {
     };
 
     const sendToolResults = async (connection: GeminiConnection, calls: UpstreamToolCall[]) => {
-      for (const call of calls) {
-        if (!isActive(connection)) return;
-        let response: UpstreamToolResult;
-        try {
-          response = callbacks.onToolCall
-            ? await callbacks.onToolCall(call)
-            : { status: "gagal", pesan: "Alat belum tersedia di server." };
-        } catch {
-          response = {
-            status: "gagal",
-            pesan: "Alat gagal dijalankan. Coba lagi sebentar.",
-          };
-        }
-        if (isActive(connection) && connection.socket.readyState === WebSocket.OPEN) {
+      unsettledToolBatches += 1;
+      try {
+        for (const call of calls) {
+          if (!isActive(connection)) return;
+          let response: UpstreamToolResult;
+          try {
+            response = callbacks.onToolCall
+              ? await callbacks.onToolCall(call)
+              : { status: "gagal", pesan: "Alat belum tersedia di server." };
+          } catch {
+            response = {
+              status: "gagal",
+              pesan: "Alat gagal dijalankan. Coba lagi sebentar.",
+            };
+          }
+          if (!isActive(connection) || connection.socket.readyState !== WebSocket.OPEN) return;
           connection.socket.send(JSON.stringify(buildGeminiToolResponseMessage([
             { id: call.id, name: call.name, response },
           ])));
         }
+      } finally {
+        unsettledToolBatches -= 1;
       }
     };
 
@@ -805,16 +843,11 @@ export class GeminiUpstreamConnector implements UpstreamConnector {
         if (!connection.ready && typeof root.setupComplete === "object" && root.setupComplete !== null) {
           const resumed = replacement === connection;
           try {
-            for (const chunk of pendingAudio.splice(0)) {
-              socket.send(JSON.stringify(encodeGeminiAudioMessage(chunk)));
-            }
+            for (const input of pendingInputs.splice(0)) sendInput(socket, input);
             if (!resumed) {
               socket.send(JSON.stringify(encodeGeminiTextMessage(
                 "Sapa saya dengan singkat dalam Bahasa Indonesia dan tanyakan apa yang bisa kamu bantu.",
               )));
-            }
-            for (const text of pendingTexts.splice(0)) {
-              socket.send(JSON.stringify(encodeGeminiTextMessage(text)));
             }
           } catch {
             failed("error");
@@ -855,7 +888,10 @@ export class GeminiUpstreamConnector implements UpstreamConnector {
           this.#log(`[gemini] toolCallCancellation ids=${events.toolCallCancellationIds.length}`);
           callbacks.onToolCallCancellation?.(events.toolCallCancellationIds);
         }
-        if (events.goAway) resume(events.goAway.timeLeft);
+        if (events.goAway) {
+          resume(events.goAway.timeLeft);
+          return;
+        }
         if (events.toolCalls.length > 0) {
           this.#log(`[gemini] toolCalls count=${events.toolCalls.length}`);
           void sendToolResults(connection, events.toolCalls);
@@ -872,24 +908,9 @@ export class GeminiUpstreamConnector implements UpstreamConnector {
 
     active = connect();
     return {
-      sendAudio: (chunk: Uint8Array) => {
-        if (closed) return;
-        if (!replacement && active.ready && active.socket.readyState === WebSocket.OPEN) {
-          active.socket.send(JSON.stringify(encodeGeminiAudioMessage(chunk)));
-        } else {
-          pendingAudio.push(chunk);
-          // Cap setup and handoff buffering at ~5 s of audio; drop oldest.
-          while (pendingAudio.length > 50) pendingAudio.shift();
-        }
-      },
+      sendAudio: (chunk: Uint8Array) => forwardInput({ type: "audio", chunk }),
       sendText: (text: string) => {
-        if (closed || !text.trim()) return;
-        if (!replacement && active.ready && active.socket.readyState === WebSocket.OPEN) {
-          active.socket.send(JSON.stringify(encodeGeminiTextMessage(text)));
-        } else {
-          pendingTexts.push(text);
-          while (pendingTexts.length > 5) pendingTexts.shift();
-        }
+        if (text.trim()) forwardInput({ type: "text", text });
       },
       close,
     };

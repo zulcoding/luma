@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { GeminiUpstreamConnector } from "../src/gemini-upstream.ts";
 import { createRelayServer } from "../src/server.ts";
+import type { UpstreamCallbacks } from "../src/upstream.ts";
 
 const ORIGIN = "https://luma.example";
 const FIRST_HANDLE = "mock-first-checkpoint";
@@ -10,7 +11,7 @@ const AUDIO = new Uint8Array([1, 2, 3, 4]);
 interface UpstreamFrame {
   setup?: { sessionResumption?: { handle?: string } };
   realtimeInput?: { audio: { data: string } };
-  clientContent?: unknown;
+  clientContent?: { turns: { parts: { text: string }[] }[] };
   toolResponse?: {
     functionResponses: { id: string; name: string; response: Record<string, unknown> }[];
   };
@@ -41,7 +42,7 @@ async function waitFor<Value>(label: string, read: () => Value | undefined): Pro
   throw new Error(`timed out waiting for ${label}`);
 }
 
-function fixture() {
+function mockGemini() {
   const connections: MockConnection[] = [];
   const upstream = Bun.serve<MockConnection>({
     port: 0,
@@ -67,6 +68,31 @@ function fixture() {
   });
   const logs: string[] = [];
   const log = (line: string) => logs.push(line);
+  const connector = new GeminiUpstreamConnector({
+    apiKey: "fake-test-key",
+    model: "test-live",
+    endpoint: `ws://127.0.0.1:${upstream.port}`,
+    log,
+  });
+  const setup = async (index: number) => {
+    const connection = await waitFor(`connection ${index}`, () => connections[index]);
+    const frame = await waitFor("setup", () => connection.frames.find((item) => item.setup));
+    return { connection, resumption: frame.setup!.sessionResumption };
+  };
+  const ready = async () => {
+    const { connection, resumption } = await setup(0);
+    expect(resumption).toEqual({});
+    connection.send({ setupComplete: {} });
+    await waitFor("greeting", () => connection.frames.find((frame) => frame.clientContent));
+    update(connection, FIRST_HANDLE);
+    update(connection, LATEST_HANDLE);
+    return connection;
+  };
+  return { connections, connector, logs, log, setup, ready, stop: () => upstream.stop(true) };
+}
+
+function fixture(onToolCall?: UpstreamCallbacks["onToolCall"]) {
+  const upstream = mockGemini();
   const relay = createRelayServer({
     port: 0,
     hostname: "127.0.0.1",
@@ -77,13 +103,11 @@ function fixture() {
     voiceIdleMs: 0,
     voiceMaxMs: 0,
     agentRunner: "mock",
-    log,
-    upstream: new GeminiUpstreamConnector({
-      apiKey: "fake-test-key",
-      model: "test-live",
-      endpoint: `ws://127.0.0.1:${upstream.port}`,
-      log,
-    }),
+    log: upstream.log,
+    upstream: onToolCall ? {
+      name: upstream.connector.name,
+      start: (callbacks) => upstream.connector.start({ ...callbacks, onToolCall }),
+    } : upstream.connector,
   });
   const client = new WebSocket(`ws://127.0.0.1:${relay.port}/ws`, {
     headers: { origin: ORIGIN },
@@ -100,32 +124,22 @@ function fixture() {
   client.addEventListener("close", (event) => { clientClosed = event.code; });
 
   const waitFrame = (type: string) => waitFor(type, () => frames.find((frame) => frame.type === type));
-  const setup = async (index: number) => {
-    const connection = await waitFor(`connection ${index}`, () => connections[index]);
-    const frame = await waitFor("setup", () => connection.frames.find((item) => item.setup));
-    return { connection, resumption: frame.setup!.sessionResumption };
-  };
   const start = async () => {
     await waitFor("siaga", () => frames.find((frame) => frame.status === "siaga"));
     send({ type: "session.start", language: "id-ID", sampleRate: 16000, encoding: "pcm16" });
-    const { connection, resumption } = await setup(0);
-    expect(resumption).toEqual({});
-    connection.send({ setupComplete: {} });
-    await waitFor("greeting", () => connection.frames.find((frame) => frame.clientContent));
-    update(connection, FIRST_HANDLE);
-    update(connection, LATEST_HANDLE);
-    return connection;
+    return upstream.ready();
   };
   const expectPrivate = () => {
-    const output = JSON.stringify({ frames, audio, logs });
+    const output = JSON.stringify({ frames, audio, logs: upstream.logs });
     expect(output.includes(FIRST_HANDLE) || output.includes(LATEST_HANDLE)).toBe(false);
   };
   const stop = async () => {
     await relay.stop();
-    upstream.stop(true);
+    upstream.stop();
   };
   return {
-    client, connections, frames, audio, send, waitFrame, setup, start, expectPrivate, stop,
+    client, connections: upstream.connections, frames, audio, send, waitFrame,
+    setup: upstream.setup, start, expectPrivate, stop,
     stats: relay.stats,
     waitClosed: () => waitFor("client close", () => clientClosed),
   };
@@ -134,6 +148,38 @@ function fixture() {
 function update(connection: MockConnection, newHandle: string) {
   connection.send({ sessionResumptionUpdate: { resumable: true, newHandle } });
 }
+
+test("resumption drains bounded audio and text in arrival order", async () => {
+  const mock = mockGemini();
+  const session = await mock.connector.start({ onTurn: () => {}, onError: () => {}, onClose: () => {} });
+  try {
+    const previous = await mock.ready();
+    previous.send({ goAway: { timeLeft: "5s" } });
+    const { connection: resumed } = await mock.setup(1);
+    const nextAudio = new Uint8Array([5, 6]);
+    const base64 = (chunk: Uint8Array) => Buffer.from(chunk).toString("base64");
+    session.sendAudio(new Uint8Array([0, 0]));
+    session.sendText!("evicted text");
+    session.sendAudio(AUDIO);
+    session.sendText!("first text");
+    session.sendAudio(nextAudio);
+    session.sendText!("second text");
+    for (let index = 0; index < 48; index += 1) session.sendAudio(AUDIO);
+    for (const text of ["third text", "fourth text", "fifth text"]) session.sendText!(text);
+    resumed.send({ setupComplete: {} });
+    await waitFor("buffer drain", () => resumed.frames[55]);
+    expect(resumed.frames.slice(1).map((frame) =>
+      frame.realtimeInput?.audio.data ?? frame.clientContent?.turns[0]?.parts[0]?.text,
+    )).toEqual([
+      base64(AUDIO), "first text", base64(nextAudio), "second text",
+      ...Array(48).fill(base64(AUDIO)), "third text", "fourth text", "fifth text",
+    ]);
+    expect(previous.frames).toHaveLength(2);
+  } finally {
+    await session.close();
+    mock.stop();
+  }
+});
 
 describe("Gemini Live GoAway through the relay", () => {
   test.each(["still open", "expired during setup"])("resumes when the old socket is %s", async (oldSocket) => {
@@ -197,15 +243,21 @@ describe("Gemini Live GoAway through the relay", () => {
     }
   });
 
-  test.each(["setup rejected", "setup timed out", "checkpoint invalidated"])("falls back when %s", async (failure) => {
+  test.each([
+    "setup rejected", "setup timed out", "checkpoint invalidated", "resumable update has no handle", "timeLeft is 0s",
+  ])("falls back when %s", async (failure) => {
     const live = fixture();
     try {
       const previous = await live.start();
       if (failure === "checkpoint invalidated") {
         previous.send({ sessionResumptionUpdate: { resumable: false, newHandle: "" } });
+      } else if (failure === "resumable update has no handle") {
+        previous.send({ sessionResumptionUpdate: { resumable: true } });
       }
-      previous.send({ goAway: { timeLeft: failure === "setup timed out" ? "0.5s" : "5s" } });
-      if (failure !== "checkpoint invalidated") {
+      const timeLeft = failure === "setup timed out" ? "0.5s" : failure === "timeLeft is 0s" ? "0s" : "5s";
+      const attemptsResume = failure === "setup rejected" || failure === "setup timed out";
+      previous.send({ goAway: { timeLeft } });
+      if (attemptsResume) {
         const { connection, resumption } = await live.setup(1);
         expect(resumption?.handle === LATEST_HANDLE).toBe(true);
         if (failure === "setup rejected") connection.close(1008, LATEST_HANDLE);
@@ -217,9 +269,44 @@ describe("Gemini Live GoAway through the relay", () => {
       expect(await live.waitClosed()).toBe(1012);
       expect(await waitFor("old socket close", () => previous.closed)).toBe(1000);
       expect(live.frames.filter((frame) => frame.type === "error")).toHaveLength(1);
-      expect(live.connections).toHaveLength(failure === "checkpoint invalidated" ? 1 : 2);
+      expect(live.connections).toHaveLength(attemptsResume ? 2 : 1);
       live.expectPrivate();
     } finally {
+      await live.stop();
+    }
+  });
+
+  test("falls back with an unsettled tool without retrying its effect", async () => {
+    const release = Promise.withResolvers<void>();
+    let calls = 0;
+    let effects = 0;
+    const live = fixture(async () => {
+      calls += 1;
+      await release.promise;
+      effects += 1;
+      return { status: "selesai" };
+    });
+    try {
+      const previous = await live.start();
+      previous.send({ toolCall: { functionCalls: [
+        { id: "delayed-call", name: "open_view", args: { view: "tugas" } },
+      ] } });
+      expect(await waitFor("tool callback", () => calls || undefined)).toBe(1);
+      previous.send({ goAway: { timeLeft: "5s" } });
+
+      expect((await live.waitFrame("error")).code).toBe("koneksi_terputus");
+      await live.waitFrame("session.closed");
+      expect(await live.waitClosed()).toBe(1012);
+      expect(await waitFor("old socket close", () => previous.closed)).toBe(1000);
+      expect(effects).toBe(0);
+      release.resolve();
+      expect(await waitFor("tool effect", () => effects || undefined)).toBe(1);
+      expect(calls).toBe(1);
+      expect(live.connections).toHaveLength(1);
+      expect(previous.frames.some((frame) => frame.toolResponse)).toBe(false);
+      live.expectPrivate();
+    } finally {
+      release.resolve();
       await live.stop();
     }
   });
