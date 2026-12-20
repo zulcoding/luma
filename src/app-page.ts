@@ -56,6 +56,7 @@ input:focus,textarea:focus,select:focus{border-color:var(--muted)}
 ::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px}
 mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 #app{display:flex;height:100dvh;width:100%}
+body.auth-pending #app,body.auth-pending #studio,body.auth-pending #orb,body.auth-pending #call-overlay{visibility:hidden}
 /* ---------- sidebar ---------- */
 #sidebar{background:var(--sidebar);border-right:1px solid var(--border);display:flex;flex-direction:column;flex:none;width:268px;transition:width .18s ease;overflow:hidden;z-index:60}
 #sidebar.mini{width:56px}
@@ -72,8 +73,10 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 .sb-item.active{background:var(--panel2);font-weight:600}
 .sb-item .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sb-item .count{font-size:11px;color:var(--muted)}
+.sb-main{display:flex;align-items:center;gap:8px;flex:1;min-width:0;text-align:left;padding:0}
+.thread-main{display:flex;align-items:center;gap:9px;flex:1;min-width:0;text-align:left;padding:0}
 .row-actions{display:none;gap:2px;flex:none}
-.sb-item:hover .row-actions,.thread-row:hover .row-actions{display:flex}
+.sb-item:hover .row-actions,.sb-item:focus-within .row-actions,.thread-row:hover .row-actions,.thread-row:focus-within .row-actions{display:flex}
 @media (hover:none){.row-actions{display:flex}}
 .icon-btn{width:30px;height:30px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted);flex:none}
 .icon-btn:hover{background:var(--hover);color:var(--text)}
@@ -168,6 +171,7 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 .comp-btn svg{width:19px;height:19px}
 #send-btn{background:var(--accent);color:var(--on-accent)}
 #send-btn:hover{background:var(--accent);opacity:.88;color:var(--on-accent)}
+#send-btn:disabled{opacity:.35;cursor:not-allowed}
 #stop-btn{background:var(--accent);color:var(--on-accent);display:none}
 #plus-menu{position:absolute;bottom:58px;left:8px;background:var(--panel2);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);padding:6px;min-width:230px;display:none;z-index:40}
 #plus-menu.open{display:block}
@@ -183,8 +187,8 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 .thread-row{display:flex;align-items:center;gap:9px;padding:10px 15px;border-top:1px solid var(--border);width:100%;text-align:left}
 .thread-row:hover{background:var(--hover)}
 .thread-row .grow{flex:1;min-width:0}
-.thread-row .ttl{font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.thread-row .meta{font-size:12px;color:var(--muted)}
+.thread-row .ttl{display:block;font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thread-row .meta{display:block;font-size:12px;color:var(--muted)}
 .chips{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:14px}
 .chip{border:1px solid var(--border);border-radius:999px;padding:6px 13px;font-size:13px;color:var(--muted)}
 .chip.active{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:600}
@@ -316,6 +320,7 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 #modal .btn.danger{background:var(--danger);border-color:var(--danger);color:#fff;font-weight:600}
 #login-gate{position:fixed;inset:0;background:var(--bg);z-index:200;display:none;align-items:center;justify-content:center;padding:20px}
 #login-gate.show{display:flex}
+#login-gate.setup #login-pass,#login-gate.setup #login-btn{display:none}
 .login-card{width:min(360px,100%);background:var(--panel);border:1px solid var(--border);border-radius:18px;padding:28px;box-shadow:var(--shadow)}
 .login-card .logo{width:44px;height:44px;font-size:20px;border-radius:12px;margin-bottom:14px}
 .login-card h1{font-size:20px;margin-bottom:6px}
@@ -343,7 +348,7 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 }
 </style>
 </head>
-<body>
+<body class="auth-pending">
 <div id="app">
   <aside id="sidebar"></aside>
   <div id="sidebar-scrim" aria-hidden="true"></div>
@@ -366,7 +371,7 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
         <textarea id="composer-input" rows="1" placeholder="Tulis pesan untuk Luma..."></textarea>
         <button class="comp-btn" id="mic-btn" aria-label="Dikte suara ke teks"></button>
         <button class="comp-btn" id="stop-btn" aria-label="Hentikan jawaban"></button>
-        <button class="comp-btn" id="send-btn" aria-label="Kirim pesan"></button>
+        <button class="comp-btn" id="send-btn" aria-label="Kirim pesan" disabled></button>
       </div>
     </div>
     <nav id="bottom-nav"></nav>
@@ -397,8 +402,8 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 <div id="login-gate" role="dialog" aria-label="Masuk ke Luma">
   <div class="login-card">
     <div class="logo">L</div>
-    <h1>Masuk ke Luma</h1>
-    <p>Aplikasi ini dilindungi kata sandi. Masukkan kata sandi untuk melanjutkan.</p>
+    <h1 id="login-title">Masuk ke Luma</h1>
+    <p id="login-desc">Aplikasi ini dilindungi kata sandi. Masukkan kata sandi untuk melanjutkan.</p>
     <div class="login-err" id="login-err"></div>
     <input type="password" id="login-pass" placeholder="Kata sandi" autocomplete="current-password">
     <button id="login-btn">Masuk</button>
@@ -816,11 +821,11 @@ function renderSidebar(){
   /* spaces */
   html+="<div class='sb-section'><div class='sb-label'><span>Spaces</span><button id='sb-add-space' title='Space baru' aria-label='Space baru'>+</button></div>";
   state.spaces.forEach(function(s){
-    html+="<button class='sb-item"+(s.id===space.id?" active":"")+"' data-space='"+s.id+"'>"+ICON.layers+
-      "<span class='grow'>"+esc(s.name)+"</span><span class='count'>"+spaceThreads(s.id).length+"</span>"+
+    html+="<div class='sb-item"+(s.id===space.id?" active":"")+"'><button class='sb-main' data-space='"+s.id+"'>"+ICON.layers+
+      "<span class='grow'>"+esc(s.name)+"</span><span class='count'>"+spaceThreads(s.id).length+"</span></button>"+
       "<span class='row-actions'>"+
-      "<span class='icon-btn' data-space-rename='"+s.id+"' title='Ubah nama space'>"+ICON.edit+"</span>"+
-      "<span class='icon-btn' data-space-delete='"+s.id+"' title='Hapus space'>"+ICON.trash+"</span></span></button>";
+      "<button class='icon-btn' data-space-rename='"+s.id+"' title='Ubah nama space' aria-label='Ubah nama space'>"+ICON.edit+"</button>"+
+      "<button class='icon-btn' data-space-delete='"+s.id+"' title='Hapus space' aria-label='Hapus space'>"+ICON.trash+"</button></span></div>";
   });
   html+="</div>";
   /* groups */
@@ -845,8 +850,8 @@ function renderSidebar(){
     var m=q?threadMatches(t,q):{hit:true};
     if(!m.hit)return;
     shown++;
-    html+="<button class='sb-item"+(t.id===state.prefs.activeThreadId?" active":"")+"' data-thread='"+t.id+"'>"+
-      (t.pinned?ICON.pin:ICON.chat)+"<span class='grow'>"+highlight(t.title,q)+"</span>"+rowActions(t)+"</button>";
+    html+="<div class='sb-item"+(t.id===state.prefs.activeThreadId?" active":"")+"'><button class='sb-main' data-thread='"+t.id+"'>"+
+      (t.pinned?ICON.pin:ICON.chat)+"<span class='grow'>"+highlight(t.title,q)+"</span></button>"+rowActions(t)+"</div>";
     if(m.snippet)html+="<div class='snippet'>"+highlight(m.snippet,q)+"</div>";
   });
   if(!shown)html+="<div style='padding:6px 8px;font-size:13px;color:var(--muted)'>"+(q?"Tidak ada hasil untuk pencarian ini.":"Belum ada percakapan di space ini.")+"</div>";
@@ -1278,10 +1283,10 @@ function threadRowHtml(t,q){
   if(!m.hit)return "";
   var last=t.messages[t.messages.length-1];
   var meta=recencyLabel(t.updatedAt)+" · "+t.messages.length+" pesan";
-  return "<div class='thread-row' data-thread='"+t.id+"' role='button' tabindex='0'>"+
+  return "<div class='thread-row'><button class='thread-main' data-thread='"+t.id+"'>"+
     (t.pinned?ICON.pin:ICON.chat)+
-    "<span class='grow'><div class='ttl'>"+highlight(t.title,q)+"</div>"+
-    "<div class='meta'>"+meta+(m.snippet?" · "+highlight(m.snippet,q):"")+"</div></span>"+
+    "<span class='grow'><span class='ttl'>"+highlight(t.title,q)+"</span>"+
+    "<span class='meta'>"+meta+(m.snippet?" · "+highlight(m.snippet,q):"")+"</span></span></button>"+
     rowActions(t)+"</div>";
 }
 function renderRiwayat(view){
@@ -1917,7 +1922,7 @@ function messageAction(act,id){
   if(act==="copy")copyText(msg.text||"","Pesan disalin");
   else if(act==="edit"){
     var input=$("#composer-input");
-    input.value=msg.text;autoGrow(input);input.focus();
+    input.value=msg.text;autoGrow(input);updateComposerButtons();input.focus();
     $("#edit-banner").style.display="flex";
     toast("Mengedit pesan — Enter untuk mengirim ulang");
   }
@@ -1960,6 +1965,7 @@ function updateComposerButtons(){
   var hasText=$("#composer-input").value.trim().length>0;
   $("#stop-btn").style.display=generating?"flex":"none";
   $("#send-btn").style.display=generating&&!hasText?"none":"flex";
+  $("#send-btn").disabled=!hasText;
 }
 function wireComposer(){
   var input=$("#composer-input");
@@ -2935,9 +2941,61 @@ function wireOrb(){
 }
 /* ================= access gate + Pi agent ================= */
 function checkAuth(){
-  fetch("/api/auth/status").then(function(r){return r.json();}).then(function(d){
-    if(d.gate==="configured"&&!d.authed)$("#login-gate").classList.add("show");
-  }).catch(function(){});
+  var gate=$("#login-gate"),err=$("#login-err"),title=$("#login-title"),
+    desc=$("#login-desc"),pass=$("#login-pass"),btn=$("#login-btn");
+  function loginForm(setup){
+    gate.classList[setup?"add":"remove"]("setup");
+    pass.disabled=!!setup;btn.disabled=!!setup;
+    pass.style.display=setup?"none":"";btn.style.display=setup?"none":"";
+  }
+  function blocked(setup,heading,message,error){
+    /* Workspace stays hidden (auth-pending kept) until a valid
+       configured/disabled + authed status opens it. */
+    document.body.classList.add("auth-pending");
+    loginForm(setup);gate.classList.add("show");
+    title.textContent=heading;desc.textContent=message;
+    err.textContent=error||"";
+  }
+  fetch("/api/auth/status").then(function(r){
+    if(!r.ok)throw new Error("auth_status_"+r.status);
+    return r.json();
+  }).then(function(d){
+    if(!d||typeof d!=="object"||typeof d.authed!=="boolean"||
+       ["configured","disabled","not_configured"].indexOf(d.gate)<0)
+      throw new Error("auth_status_schema");
+    if(d.gate==="not_configured"){
+      /* Fail-closed setup state: no password exists to enter, so
+         this is NOT a login prompt and must not open workspace. */
+      blocked(true,"Luma belum siap",
+        "Kata sandi akses belum diatur di server. Atur "+
+        "LUMA_ACCESS_PASSWORD di server, lalu muat ulang halaman.",
+        "Luma belum bisa digunakan sampai pengaturan selesai.");
+    }else if(d.authed){
+      /* configured+authed and disabled+authed are the only opens. */
+      loginForm(false);err.textContent="";
+      title.textContent="Masuk ke Luma";
+      desc.textContent="Aplikasi ini dilindungi kata sandi. "+
+        "Masukkan kata sandi untuk melanjutkan.";
+      gate.classList.remove("show");
+      document.body.classList.remove("auth-pending");
+    }else if(d.gate==="configured"){
+      blocked(false,"Masuk ke Luma",
+        "Aplikasi ini dilindungi kata sandi. Masukkan kata sandi "+
+        "untuk melanjutkan.","");
+    }else{
+      /* disabled+unauthed is contradictory (server reports authed
+         when disabled): fail closed instead of opening. */
+      blocked(true,"Luma belum siap",
+        "Status gerbang akses tidak valid. Periksa pengaturan "+
+        "kata sandi di server, lalu muat ulang halaman.",
+        "Luma belum bisa digunakan sampai pengaturan selesai.");
+    }
+  }).catch(function(){
+    blocked(false,"Masuk ke Luma",
+      "Aplikasi ini dilindungi kata sandi. Masukkan kata sandi "+
+      "untuk melanjutkan.",
+      "Tidak bisa memeriksa sesi. Coba masuk lagi.");
+  });
 }
 function wireLogin(){
   var btn=$("#login-btn"),pass=$("#login-pass"),err=$("#login-err");
@@ -2946,7 +3004,7 @@ function wireLogin(){
     fetch("/api/login",{method:"POST",headers:{"content-type":"application/json"},
       body:JSON.stringify({password:pass.value})})
     .then(function(r){
-      if(r.ok){$("#login-gate").classList.remove("show");pass.value="";toast("Berhasil masuk");}
+      if(r.ok){document.body.classList.remove("auth-pending");$("#login-gate").classList.remove("show");pass.value="";toast("Berhasil masuk");}
       else if(r.status===429)err.textContent="Terlalu banyak percobaan. Coba lagi nanti.";
       else err.textContent="Kata sandi salah.";
     }).catch(function(){err.textContent="Tidak bisa terhubung ke server.";});
