@@ -320,6 +320,7 @@ body.auth-pending #app,body.auth-pending #studio,body.auth-pending #orb,body.aut
 #modal .btn.danger{background:var(--danger);border-color:var(--danger);color:#fff;font-weight:600}
 #login-gate{position:fixed;inset:0;background:var(--bg);z-index:200;display:none;align-items:center;justify-content:center;padding:20px}
 #login-gate.show{display:flex}
+#login-gate.setup #login-pass,#login-gate.setup #login-btn{display:none}
 .login-card{width:min(360px,100%);background:var(--panel);border:1px solid var(--border);border-radius:18px;padding:28px;box-shadow:var(--shadow)}
 .login-card .logo{width:44px;height:44px;font-size:20px;border-radius:12px;margin-bottom:14px}
 .login-card h1{font-size:20px;margin-bottom:6px}
@@ -401,8 +402,8 @@ body.auth-pending #app,body.auth-pending #studio,body.auth-pending #orb,body.aut
 <div id="login-gate" role="dialog" aria-label="Masuk ke Luma">
   <div class="login-card">
     <div class="logo">L</div>
-    <h1>Masuk ke Luma</h1>
-    <p>Aplikasi ini dilindungi kata sandi. Masukkan kata sandi untuk melanjutkan.</p>
+    <h1 id="login-title">Masuk ke Luma</h1>
+    <p id="login-desc">Aplikasi ini dilindungi kata sandi. Masukkan kata sandi untuk melanjutkan.</p>
     <div class="login-err" id="login-err"></div>
     <input type="password" id="login-pass" placeholder="Kata sandi" autocomplete="current-password">
     <button id="login-btn">Masuk</button>
@@ -2940,6 +2941,21 @@ function wireOrb(){
 }
 /* ================= access gate + Pi agent ================= */
 function checkAuth(){
+  var gate=$("#login-gate"),err=$("#login-err"),title=$("#login-title"),
+    desc=$("#login-desc"),pass=$("#login-pass"),btn=$("#login-btn");
+  function loginForm(setup){
+    gate.classList[setup?"add":"remove"]("setup");
+    pass.disabled=!!setup;btn.disabled=!!setup;
+    pass.style.display=setup?"none":"";btn.style.display=setup?"none":"";
+  }
+  function blocked(setup,heading,message,error){
+    /* Workspace stays hidden (auth-pending kept) until a valid
+       configured/disabled + authed status opens it. */
+    document.body.classList.add("auth-pending");
+    loginForm(setup);gate.classList.add("show");
+    title.textContent=heading;desc.textContent=message;
+    err.textContent=error||"";
+  }
   fetch("/api/auth/status").then(function(r){
     if(!r.ok)throw new Error("auth_status_"+r.status);
     return r.json();
@@ -2947,13 +2963,38 @@ function checkAuth(){
     if(!d||typeof d!=="object"||typeof d.authed!=="boolean"||
        ["configured","disabled","not_configured"].indexOf(d.gate)<0)
       throw new Error("auth_status_schema");
-    document.body.classList.remove("auth-pending");
-    if(d.gate==="configured"&&!d.authed)$("#login-gate").classList.add("show");
-    else $("#login-gate").classList.remove("show");
+    if(d.gate==="not_configured"){
+      /* Fail-closed setup state: no password exists to enter, so
+         this is NOT a login prompt and must not open workspace. */
+      blocked(true,"Luma belum siap",
+        "Kata sandi akses belum diatur di server. Atur "+
+        "LUMA_ACCESS_PASSWORD di server, lalu muat ulang halaman.",
+        "Luma belum bisa digunakan sampai pengaturan selesai.");
+    }else if(d.authed){
+      /* configured+authed and disabled+authed are the only opens. */
+      loginForm(false);err.textContent="";
+      title.textContent="Masuk ke Luma";
+      desc.textContent="Aplikasi ini dilindungi kata sandi. "+
+        "Masukkan kata sandi untuk melanjutkan.";
+      gate.classList.remove("show");
+      document.body.classList.remove("auth-pending");
+    }else if(d.gate==="configured"){
+      blocked(false,"Masuk ke Luma",
+        "Aplikasi ini dilindungi kata sandi. Masukkan kata sandi "+
+        "untuk melanjutkan.","");
+    }else{
+      /* disabled+unauthed is contradictory (server reports authed
+         when disabled): fail closed instead of opening. */
+      blocked(true,"Luma belum siap",
+        "Status gerbang akses tidak valid. Periksa pengaturan "+
+        "kata sandi di server, lalu muat ulang halaman.",
+        "Luma belum bisa digunakan sampai pengaturan selesai.");
+    }
   }).catch(function(){
-    document.body.classList.remove("auth-pending");
-    $("#login-gate").classList.add("show");
-    $("#login-err").textContent="Tidak bisa memeriksa sesi. Coba masuk lagi.";
+    blocked(false,"Masuk ke Luma",
+      "Aplikasi ini dilindungi kata sandi. Masukkan kata sandi "+
+      "untuk melanjutkan.",
+      "Tidak bisa memeriksa sesi. Coba masuk lagi.");
   });
 }
 function wireLogin(){

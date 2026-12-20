@@ -63,20 +63,26 @@ describe("Dot 82 fixes",()=>{
   const gate:any={classes:new Set<string>(),classList:{
    add:(c:string)=>gate.classes.add(c),remove:(c:string)=>gate.classes.delete(c)}};
   const err:any={textContent:""};
+  const title:any={textContent:""},desc:any={textContent:""};
+  const pass:any={disabled:false,style:{}},btn:any={disabled:false,style:{}};
+  const els:any={"#login-gate":gate,"#login-err":err,"#login-title":title,
+   "#login-desc":desc,"#login-pass":pass,"#login-btn":btn};
   const body:any={classes:new Set(["auth-pending"]),classList:{
    add:(c:string)=>body.classes.add(c),remove:(c:string)=>body.classes.delete(c)}};
   const src=extract("checkAuth","wireLogin");
   const fn=new Function("fetch","document","$",
    src+"; return checkAuth;")(
-   async()=>resp,{body},(s:string)=>s==="#login-gate"?gate:err);
+   async()=>resp,{body},(s:string)=>els[s]);
   fn();
   await new Promise(r=>setTimeout(r,0));
   await new Promise(r=>setTimeout(r,0));
-  return {gate,err,body};
+  return {gate,err,body,title,desc,pass,btn};
  }
  test("auth status ok+valid schema authed hides gate",async()=>{
   const r=await authCase({ok:true,status:200,json:async()=>({gate:"configured",authed:true})});
   expect(r.gate.classes.has("show")).toBe(false);
+  expect(r.gate.classes.has("setup")).toBe(false);
+  expect(r.body.classes.has("auth-pending")).toBe(false);
   expect(r.err.textContent).toBe("");
  });
  test("auth status error JSON stays gate error (no fail-open)",async()=>{
@@ -94,6 +100,38 @@ describe("Dot 82 fixes",()=>{
  test("auth status unauthed configured shows gate without error",async()=>{
   const r=await authCase({ok:true,status:200,json:async()=>({gate:"configured",authed:false})});
   expect(r.gate.classes.has("show")).toBe(true);
+  expect(r.gate.classes.has("setup")).toBe(false);
+  expect(r.body.classes.has("auth-pending")).toBe(true);
+  expect(r.pass.disabled).toBe(false);
+  expect(r.btn.disabled).toBe(false);
   expect(r.err.textContent).toBe("");
+ });
+ test("not_configured unauthed is setup state, workspace stays closed",async()=>{
+  const r=await authCase({ok:true,status:200,json:async()=>({gate:"not_configured",authed:false})});
+  expect(r.gate.classes.has("show")).toBe(true);
+  expect(r.gate.classes.has("setup")).toBe(true);
+  expect(r.body.classes.has("auth-pending")).toBe(true);
+  expect(r.title.textContent).toContain("belum siap");
+  expect(r.desc.textContent).toContain("LUMA_ACCESS_PASSWORD");
+  expect(r.desc.textContent).toContain("Atur");
+  expect(r.pass.disabled).toBe(true);
+  expect(r.btn.disabled).toBe(true);
+  expect(r.pass.style.display).toBe("none");
+  expect(r.btn.style.display).toBe("none");
+ });
+ test("disabled authed opens workspace (valid dev state)",async()=>{
+  const r=await authCase({ok:true,status:200,json:async()=>({gate:"disabled",authed:true})});
+  expect(r.gate.classes.has("show")).toBe(false);
+  expect(r.gate.classes.has("setup")).toBe(false);
+  expect(r.body.classes.has("auth-pending")).toBe(false);
+  expect(r.err.textContent).toBe("");
+ });
+ test("contradictory gate states never open workspace",async()=>{
+  for(const bad of [{gate:"disabled",authed:false},{gate:"not_configured",authed:true}]){
+   const r=await authCase({ok:true,status:200,json:async()=>bad});
+   expect(r.gate.classes.has("show")).toBe(true);
+   expect(r.gate.classes.has("setup")).toBe(true);
+   expect(r.body.classes.has("auth-pending")).toBe(true);
+  }
  });
 });
