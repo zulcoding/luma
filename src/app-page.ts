@@ -73,6 +73,8 @@ body.auth-pending #app,body.auth-pending #studio,body.auth-pending #orb,body.aut
 .sb-item.active{background:var(--panel2);font-weight:600}
 .sb-item .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sb-item .count{font-size:11px;color:var(--muted)}
+.sb-main{display:flex;align-items:center;gap:8px;flex:1;min-width:0;text-align:left;padding:0}
+.thread-main{display:flex;align-items:center;gap:9px;flex:1;min-width:0;text-align:left;padding:0}
 .row-actions{display:none;gap:2px;flex:none}
 .sb-item:hover .row-actions,.sb-item:focus-within .row-actions,.thread-row:hover .row-actions,.thread-row:focus-within .row-actions{display:flex}
 @media (hover:none){.row-actions{display:flex}}
@@ -185,8 +187,8 @@ body.auth-pending #app,body.auth-pending #studio,body.auth-pending #orb,body.aut
 .thread-row{display:flex;align-items:center;gap:9px;padding:10px 15px;border-top:1px solid var(--border);width:100%;text-align:left}
 .thread-row:hover{background:var(--hover)}
 .thread-row .grow{flex:1;min-width:0}
-.thread-row .ttl{font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.thread-row .meta{font-size:12px;color:var(--muted)}
+.thread-row .ttl{display:block;font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thread-row .meta{display:block;font-size:12px;color:var(--muted)}
 .chips{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:14px}
 .chip{border:1px solid var(--border);border-radius:999px;padding:6px 13px;font-size:13px;color:var(--muted)}
 .chip.active{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:600}
@@ -818,11 +820,11 @@ function renderSidebar(){
   /* spaces */
   html+="<div class='sb-section'><div class='sb-label'><span>Spaces</span><button id='sb-add-space' title='Space baru' aria-label='Space baru'>+</button></div>";
   state.spaces.forEach(function(s){
-    html+="<button class='sb-item"+(s.id===space.id?" active":"")+"' data-space='"+s.id+"'>"+ICON.layers+
-      "<span class='grow'>"+esc(s.name)+"</span><span class='count'>"+spaceThreads(s.id).length+"</span>"+
+    html+="<div class='sb-item"+(s.id===space.id?" active":"")+"'><button class='sb-main' data-space='"+s.id+"'>"+ICON.layers+
+      "<span class='grow'>"+esc(s.name)+"</span><span class='count'>"+spaceThreads(s.id).length+"</span></button>"+
       "<span class='row-actions'>"+
-      "<span class='icon-btn' data-space-rename='"+s.id+"' title='Ubah nama space'>"+ICON.edit+"</span>"+
-      "<span class='icon-btn' data-space-delete='"+s.id+"' title='Hapus space'>"+ICON.trash+"</span></span></button>";
+      "<button class='icon-btn' data-space-rename='"+s.id+"' title='Ubah nama space' aria-label='Ubah nama space'>"+ICON.edit+"</button>"+
+      "<button class='icon-btn' data-space-delete='"+s.id+"' title='Hapus space' aria-label='Hapus space'>"+ICON.trash+"</button></span></div>";
   });
   html+="</div>";
   /* groups */
@@ -847,8 +849,8 @@ function renderSidebar(){
     var m=q?threadMatches(t,q):{hit:true};
     if(!m.hit)return;
     shown++;
-    html+="<button class='sb-item"+(t.id===state.prefs.activeThreadId?" active":"")+"' data-thread='"+t.id+"'>"+
-      (t.pinned?ICON.pin:ICON.chat)+"<span class='grow'>"+highlight(t.title,q)+"</span>"+rowActions(t)+"</button>";
+    html+="<div class='sb-item"+(t.id===state.prefs.activeThreadId?" active":"")+"'><button class='sb-main' data-thread='"+t.id+"'>"+
+      (t.pinned?ICON.pin:ICON.chat)+"<span class='grow'>"+highlight(t.title,q)+"</span></button>"+rowActions(t)+"</div>";
     if(m.snippet)html+="<div class='snippet'>"+highlight(m.snippet,q)+"</div>";
   });
   if(!shown)html+="<div style='padding:6px 8px;font-size:13px;color:var(--muted)'>"+(q?"Tidak ada hasil untuk pencarian ini.":"Belum ada percakapan di space ini.")+"</div>";
@@ -1280,10 +1282,10 @@ function threadRowHtml(t,q){
   if(!m.hit)return "";
   var last=t.messages[t.messages.length-1];
   var meta=recencyLabel(t.updatedAt)+" · "+t.messages.length+" pesan";
-  return "<div class='thread-row' data-thread='"+t.id+"' role='button' tabindex='0'>"+
+  return "<div class='thread-row'><button class='thread-main' data-thread='"+t.id+"'>"+
     (t.pinned?ICON.pin:ICON.chat)+
-    "<span class='grow'><div class='ttl'>"+highlight(t.title,q)+"</div>"+
-    "<div class='meta'>"+meta+(m.snippet?" · "+highlight(m.snippet,q):"")+"</div></span>"+
+    "<span class='grow'><span class='ttl'>"+highlight(t.title,q)+"</span>"+
+    "<span class='meta'>"+meta+(m.snippet?" · "+highlight(m.snippet,q):"")+"</span></span></button>"+
     rowActions(t)+"</div>";
 }
 function renderRiwayat(view){
@@ -1919,7 +1921,7 @@ function messageAction(act,id){
   if(act==="copy")copyText(msg.text||"","Pesan disalin");
   else if(act==="edit"){
     var input=$("#composer-input");
-    input.value=msg.text;autoGrow(input);input.focus();
+    input.value=msg.text;autoGrow(input);updateComposerButtons();input.focus();
     $("#edit-banner").style.display="flex";
     toast("Mengedit pesan — Enter untuk mengirim ulang");
   }
@@ -2938,7 +2940,13 @@ function wireOrb(){
 }
 /* ================= access gate + Pi agent ================= */
 function checkAuth(){
-  fetch("/api/auth/status").then(function(r){return r.json();}).then(function(d){
+  fetch("/api/auth/status").then(function(r){
+    if(!r.ok)throw new Error("auth_status_"+r.status);
+    return r.json();
+  }).then(function(d){
+    if(!d||typeof d!=="object"||typeof d.authed!=="boolean"||
+       ["configured","disabled","not_configured"].indexOf(d.gate)<0)
+      throw new Error("auth_status_schema");
     document.body.classList.remove("auth-pending");
     if(d.gate==="configured"&&!d.authed)$("#login-gate").classList.add("show");
     else $("#login-gate").classList.remove("show");
