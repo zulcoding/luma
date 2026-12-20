@@ -56,6 +56,7 @@ input:focus,textarea:focus,select:focus{border-color:var(--muted)}
 ::-webkit-scrollbar-thumb{background:var(--border);border-radius:3px}
 mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 #app{display:flex;height:100dvh;width:100%}
+body.auth-pending #app,body.auth-pending #studio,body.auth-pending #orb,body.auth-pending #call-overlay{visibility:hidden}
 /* ---------- sidebar ---------- */
 #sidebar{background:var(--sidebar);border-right:1px solid var(--border);display:flex;flex-direction:column;flex:none;width:268px;transition:width .18s ease;overflow:hidden;z-index:60}
 #sidebar.mini{width:56px}
@@ -73,7 +74,7 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 .sb-item .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sb-item .count{font-size:11px;color:var(--muted)}
 .row-actions{display:none;gap:2px;flex:none}
-.sb-item:hover .row-actions,.thread-row:hover .row-actions{display:flex}
+.sb-item:hover .row-actions,.sb-item:focus-within .row-actions,.thread-row:hover .row-actions,.thread-row:focus-within .row-actions{display:flex}
 @media (hover:none){.row-actions{display:flex}}
 .icon-btn{width:30px;height:30px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted);flex:none}
 .icon-btn:hover{background:var(--hover);color:var(--text)}
@@ -168,6 +169,7 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 .comp-btn svg{width:19px;height:19px}
 #send-btn{background:var(--accent);color:var(--on-accent)}
 #send-btn:hover{background:var(--accent);opacity:.88;color:var(--on-accent)}
+#send-btn:disabled{opacity:.35;cursor:not-allowed}
 #stop-btn{background:var(--accent);color:var(--on-accent);display:none}
 #plus-menu{position:absolute;bottom:58px;left:8px;background:var(--panel2);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);padding:6px;min-width:230px;display:none;z-index:40}
 #plus-menu.open{display:block}
@@ -343,7 +345,7 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
 }
 </style>
 </head>
-<body>
+<body class="auth-pending">
 <div id="app">
   <aside id="sidebar"></aside>
   <div id="sidebar-scrim" aria-hidden="true"></div>
@@ -366,7 +368,7 @@ mark{background:var(--mark);color:var(--text);border-radius:2px;padding:0 1px}
         <textarea id="composer-input" rows="1" placeholder="Tulis pesan untuk Luma..."></textarea>
         <button class="comp-btn" id="mic-btn" aria-label="Dikte suara ke teks"></button>
         <button class="comp-btn" id="stop-btn" aria-label="Hentikan jawaban"></button>
-        <button class="comp-btn" id="send-btn" aria-label="Kirim pesan"></button>
+        <button class="comp-btn" id="send-btn" aria-label="Kirim pesan" disabled></button>
       </div>
     </div>
     <nav id="bottom-nav"></nav>
@@ -1960,6 +1962,7 @@ function updateComposerButtons(){
   var hasText=$("#composer-input").value.trim().length>0;
   $("#stop-btn").style.display=generating?"flex":"none";
   $("#send-btn").style.display=generating&&!hasText?"none":"flex";
+  $("#send-btn").disabled=!hasText;
 }
 function wireComposer(){
   var input=$("#composer-input");
@@ -2936,8 +2939,14 @@ function wireOrb(){
 /* ================= access gate + Pi agent ================= */
 function checkAuth(){
   fetch("/api/auth/status").then(function(r){return r.json();}).then(function(d){
+    document.body.classList.remove("auth-pending");
     if(d.gate==="configured"&&!d.authed)$("#login-gate").classList.add("show");
-  }).catch(function(){});
+    else $("#login-gate").classList.remove("show");
+  }).catch(function(){
+    document.body.classList.remove("auth-pending");
+    $("#login-gate").classList.add("show");
+    $("#login-err").textContent="Tidak bisa memeriksa sesi. Coba masuk lagi.";
+  });
 }
 function wireLogin(){
   var btn=$("#login-btn"),pass=$("#login-pass"),err=$("#login-err");
@@ -2946,7 +2955,7 @@ function wireLogin(){
     fetch("/api/login",{method:"POST",headers:{"content-type":"application/json"},
       body:JSON.stringify({password:pass.value})})
     .then(function(r){
-      if(r.ok){$("#login-gate").classList.remove("show");pass.value="";toast("Berhasil masuk");}
+      if(r.ok){document.body.classList.remove("auth-pending");$("#login-gate").classList.remove("show");pass.value="";toast("Berhasil masuk");}
       else if(r.status===429)err.textContent="Terlalu banyak percobaan. Coba lagi nanti.";
       else err.textContent="Kata sandi salah.";
     }).catch(function(){err.textContent="Tidak bisa terhubung ke server.";});
