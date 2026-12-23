@@ -206,6 +206,46 @@ function lumaActDocSections(body,uid){
     return{id:uid("sec"),heading:i===0?"Isi":"Bagian "+(i+1),body:part};
   });
 }
+/* A nested batch must not hide a destructive operation from the gate. */
+function lumaActBatchNeedsConfirm(ops){
+  return Array.isArray(ops)&&(ops.length>5||ops.some(function(op){
+    if(!op)return false;
+    return op.action==="delete_thread"||op.action==="delete_space"||
+      op.action==="delete_group"||(op.action==="reorganize_workspace"&&
+        lumaActBatchNeedsConfirm((op.params||op).ops));
+  }));
+}
+/* Snapshot delete identities before the user decides. Both nested params
+   and flat ops use the same param precedence as the batch executor. */
+function lumaActBindDeletes(state,act){
+  var impact=[],failure=null;
+  function bind(op){
+    if(!op||failure)return op;
+    var p=op.params||op;
+    if(op.action==="reorganize_workspace"&&Array.isArray(p.ops))
+      return Object.assign({},op,{params:Object.assign({},p,{ops:p.ops.map(bind)})});
+    var match,idKey,name,label;
+    if(op.action==="delete_thread"){
+      match=lumaActThread(state,p,true);idKey="threadId";
+      name=p.threadName||p.thread;label="Thread";
+    }else if(op.action==="delete_space"){
+      match=lumaActResolve(state.spaces,p.spaceId,p.spaceName);idKey="spaceId";
+      name=p.spaceName;label="Space";
+    }else if(op.action==="delete_group"){
+      match=lumaActResolve(state.groups,p.groupId,p.groupName);idKey="groupId";
+      name=p.groupName;label="Grup";
+    }else return op;
+    if(!match.item){
+      failure=lumaActResolveFail(act.requestId,match,label,name);
+      return op;
+    }
+    impact.push("Hapus "+label+" '"+(idKey==="threadId"?match.item.title:match.item.name)+"'.");
+    var params=Object.assign({},p);
+    params[idKey]=match.item.id;
+    return Object.assign({},op,{params:params});
+  }
+  return{act:bind(act),impact:impact,failure:failure};
+}
 /* Tier + impact, resolved against current state. Destructive:
    delete_thread, delete_space, delete_group when non-empty,
    reorganize_workspace with >5 ops or any delete inside. */
@@ -242,10 +282,7 @@ function lumaActTier(state,act){
   }
   if(a==="reorganize_workspace"){
     var ops=Array.isArray(p.ops)?p.ops:[];
-    var hasDelete=ops.some(function(o){
-      return o&&(o.action==="delete_thread"||o.action==="delete_space"||
-        o.action==="delete_group");});
-    if(ops.length>5||hasDelete)
+    if(lumaActBatchNeedsConfirm(ops))
       return{tier:"destructive",title:"Terapkan "+ops.length+" perubahan workspace?",
         impact:ops.map(function(o){return "• "+(o&&o.action?o.action:"?");})};
     return{tier:"write",impact:[]};
@@ -1049,7 +1086,7 @@ function lumaActExecute(state,act,env){
           subAct.params=clean;
         }
         var out=lumaActExecute(state,subAct,
-          {now:now,uid:uid,confirmed:true});
+          {now:now,uid:uid,confirmed:env.confirmed});
         summaries.push(out.result.summary);
         if(!out.result.ok)allOk=false;
         if(!firstEntity&&out.result.entityId)firstEntity=out.result.entityId;
