@@ -217,7 +217,7 @@ function lumaActTier(state,act){
   if(a==="delete_thread"){
     var rt=lumaActThread(state,p,true);
     if(!rt.item)return{tier:"write",impact:[]};
-    return{tier:"destructive",title:"Hapus thread '"+rt.item.title+"'?",
+    return{tier:"destructive",entityId:rt.item.id,title:"Hapus thread '"+rt.item.title+"'?",
       impact:["Thread '"+rt.item.title+"' dihapus permanen.",
         (rt.item.messages||[]).length+" pesan ikut terhapus."]};
   }

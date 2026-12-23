@@ -1264,10 +1264,10 @@ function renderChat(view){
     };
   });
 }
-function findMessage(id){
-  var t=activeThread();if(!t)return null;
-  return t.messages.filter(function(m){return m.id===id;})[0]||null;
+function messageInThread(thread,id){
+  return thread&&id?thread.messages.find(function(m){return m.id===id;})||null:null;
 }
+function findMessage(id){return messageInThread(activeThread(),id);}
 /* ================= riwayat view ================= */
 var collapsedGroups={};
 function recencyLabel(ts){
@@ -1597,14 +1597,14 @@ function agentPlan(prompt){
            st("Menyusun jawaban","Merangkai jawaban akhir untuk Anda.","Jawaban siap.")],
     reply:"Baik, saya bantu. Ini jawaban demo untuk: “"+prompt+"”. Pada versi terhubung, langkah-langkah di atas dijalankan agen sungguhan dan hasilnya muncul di sini."};
 }
-function runSubtasks(msg,task,onDone){
+function runSubtasks(msg,task,controller,onDone){
   var timers=[];
   var idx=0;
   var job={msgId:msg.id,timers:timers,taskId:task?task.id:null,
-    threadId:null,stopped:false,done:false};
+    controller:controller,stopped:false,done:false};
   function next(){
     if(job.stopped)return;
-    if(idx>=msg.subtasks.length){onDone();return;}
+    if(idx>=msg.subtasks.length){onDone(job);return;}
     var s=msg.subtasks[idx];
     s.status="berjalan";s.progress=8;
     if(task){var ts=task.steps[idx];if(ts){ts.status="berjalan";ts.progress=8;}}
@@ -1632,6 +1632,8 @@ function stopGenerating(){
   if(!generating)return;
   var job=generating;
   job.stopped=true;
+  job.controller.abort();
+  if(job.actionRequestId)cancelConfirmAction(job.actionRequestId);
   job.timers.forEach(function(t){clearTimeout(t);clearInterval(t);});
   var msg=null;
   state.threads.forEach(function(t){
@@ -1645,7 +1647,7 @@ function stopGenerating(){
       if(s.status==="berjalan"||s.status==="menunggu"||s.status==="antre")
         s.status="dihentikan";
     });
-    if(!msg.text)msg.text="Jawaban dihentikan.";
+    if(!msg.text||job.actionRequestId)msg.text="Jawaban dihentikan.";
   }
   var task=state.tasks.filter(function(x){return x.id===job.taskId;})[0];
   if(task)task.steps.forEach(function(s){
@@ -1679,15 +1681,23 @@ function replyWithPlan(thread,prompt){
       content:m.text.replace(/(?:\\x60\\x60\\x60|~~~|~~)luma-action[\\s\\S]*?(?:\\x60\\x60\\x60|~~~|~~)/g,"").trim()};})
     .filter(function(m){return m.content;});
   var brainDone=false,brainText=null;
-  var brainPromise=fetch("/api/chat",{method:"POST",
+  var controller=new AbortController();
+  var brainPromise=fetch("/api/chat",{method:"POST",signal:controller.signal,
     headers:{"content-type":"application/json"},
     body:JSON.stringify({messages:history})})
     .then(function(r){if(!r.ok)throw new Error("brain "+r.status);return r.json();})
     .then(function(d){brainText=d.text;})
     .catch(function(){brainText=null;})
     .then(function(){brainDone=true;});
-  runSubtasks(msg,task,function(){
+  var threadId=thread.id;
+  runSubtasks(msg,task,controller,function(job){
     var finish=function(){
+      /* Stop can win after the timers finish but before the brain settles. */
+      if(job.stopped)return;
+      thread=threadById(threadId);
+      msg=messageInThread(thread,job.msgId);
+      if(!msg){finishGenerating(job.msgId);return;}
+      task=state.tasks.find(function(t){return t.id===job.taskId;})||null;
       var text=brainText||(plan.reply+"\\n\\n(Brain belum terhubung — jawaban simulasi.)");
       /* Brain actions: luma-action block (full Step 3 set via the
          shared executor; destructive shows the confirm card). */
@@ -1716,10 +1726,14 @@ function replyWithPlan(thread,prompt){
               act.action==="unpin_thread"||act.action==="delete_thread"||
               act.action==="move_thread")&&
              !act.params.threadId&&!act.params.threadName)
-            act.params.threadId=thread.id;
+            act.params.threadId=threadId;
           msg.text=text||"Baik, saya jalankan.";
           save();render();scrollChatBottom();
+          job.actionRequestId=act.requestId=act.requestId||uid("req");
           executeWorkspaceAction(act).then(function(result){
+            if(job.stopped)return;
+            msg=messageInThread(threadById(threadId),job.msgId);
+            if(!msg){finishGenerating(job.msgId);return;}
             if(act.action==="create_thread"&&result.ok){
               msg.text=result.summary;
             }else if(result.summary&&
@@ -3137,6 +3151,11 @@ function executeWorkspaceAction(rawAct,opts){
   var tempResult=temporaryThreadAction(act);
   if(tempResult)return Promise.resolve(tempResult);
   var tierInfo=lumaActTier(state,act);
+  if(act.action==="delete_thread"&&tierInfo.entityId){
+    /* Execute against the ID shown by this confirmation, not a later
+       active thread or another match for the original name. */
+    act.params=Object.assign({},act.params,{threadId:tierInfo.entityId});
+  }
   function run(confirmed){
     var out=lumaActExecute(state,act,
       {now:Date.now(),uid:uid,confirmed:confirmed});
@@ -3282,22 +3301,24 @@ function agentSignature(){
       (a.queuePosition||"")+":"+(a.result||"").length;
   }).join("|");
 }
+function agentTerminal(status){
+  return status==="selesai"||status==="gagal"||status==="dihentikan";
+}
 function syncAgentLink(a){
-  if(!a.threadId&&!a.taskId)return;
   var thread=a.threadId?threadById(a.threadId):null;
-  var msg=thread&&a.msgId?thread.messages.filter(function(x){
-    return x.id===a.msgId;})[0]:null;
-  var terminal=a.status==="selesai"||a.status==="gagal"||
-    a.status==="dihentikan";
+  var msg=messageInThread(thread,a.msgId);
   var dirty=false;
   function setIf(obj,key,value){
     if(value!==undefined&&obj[key]!==value){obj[key]=value;dirty=true;}
   }
   if(msg&&msg.subtasks&&msg.subtasks[0]){
-    var sub=msg.subtasks[0];
+    var sub=msg.subtasks[0],detail=agentLastLog(a,8);
+    if(!detail&&!sub.agentId&&a.status==="antre")
+      detail="Antre posisi "+(a.queuePosition||"")+", menunggu slot agen kosong";
+    if(!detail&&!sub.agentId&&a.status==="berjalan")detail="Agen Pi berjalan";
     setIf(sub,"agentId",a.agentId);
     setIf(sub,"status",a.status);
-    setIf(sub,"detail",agentLastLog(a,8)||sub.detail);
+    setIf(sub,"detail",detail||sub.detail);
     if(a.status==="selesai")setIf(sub,"progress",100);
   }
   if(a.taskId){
@@ -3308,42 +3329,54 @@ function syncAgentLink(a){
       if(a.status==="selesai")setIf(task.steps[0],"progress",100);
     }
   }
-  if(terminal&&msg&&!a.resultSynced){
-    a.resultSynced=true;dirty=true;
+  /* A terminal status event can precede done; only a completion
+     payload (SSE done or API snapshot) can finalize the card. Reconcile
+     by ID and text so late files and reloaded card objects also update. */
+  if(msg&&a.endedAt&&agentTerminal(a.status)){
     var ok=a.status==="selesai";
     var files=(a.files||[]).map(function(f){return f.name;}).join(", ");
-    msg.text=(a.result||(ok?"Agen selesai tanpa hasil teks."
+    var text=(a.result||(ok?"Agen selesai tanpa hasil teks."
       :"Agen tidak menyelesaikan tugas."))+
       (files?"\\n\\nFile hasil: "+files:"")+
       (a.error?"\\n\\nCatatan: "+a.error:"");
-    if(thread)thread.updatedAt=Date.now();
+    if(msg.text!==text){setIf(msg,"text",text);thread.updatedAt=Date.now();}
     if(!a.notified){
       a.notified=true;
       toast(ok?"Tugas agen selesai":"Tugas agen "+a.status);
     }
   }
   if(dirty)save(); /* poll without mutation must not overwrite tabs */
+  return dirty;
 }
 function mergeLiveAgent(info,link){
   if(!info||!info.agentId)return null;
   var a=liveAgents[info.agentId]||{agentId:info.agentId};
-  ["task","brief","status","createdAt","queuedAt","startedAt","endedAt",
-   "queuePosition","logTail","result","error","files"].forEach(function(k){
-    if(info[k]!==undefined)a[k]=info[k];
-  });
+  /* An older, active poll/ack must not undo an observed completion. */
+  if(!a.endedAt||agentTerminal(info.status)){
+    ["task","brief","status","createdAt","queuedAt","startedAt","endedAt",
+     "queuePosition","logTail","result","error","files"].forEach(function(k){
+      if(info[k]!==undefined)a[k]=info[k];
+    });
+  }
   if(link)Object.keys(link).forEach(function(k){a[k]=link[k];});
   if(a.threadId&&!a.threadTitle){
     var th=threadById(a.threadId);
     if(th)a.threadTitle=th.title;
   }
   liveAgents[a.agentId]=a;
-  syncAgentLink(a);
   ensureAgentStream(a);
   return a;
 }
+function refreshAgentDetail(agentId){
+  fetch("/api/agent/"+agentId).then(function(r){if(r.ok)return r.json();})
+  .then(function(info){
+    var a=mergeLiveAgent(info);
+    if(a){syncAgentLink(a);renderView();renderTopbar();}
+  }).catch(function(){});
+}
 function ensureAgentStream(a){
   if(agentStreams[a.agentId])return;
-  if(a.status==="selesai"||a.status==="gagal"||a.status==="dihentikan")return;
+  if(a.endedAt&&agentTerminal(a.status))return;
   var es;
   try{es=new EventSource("/api/agent/"+a.agentId+"/events");}
   catch(e){return;}
@@ -3356,7 +3389,7 @@ function ensureAgentStream(a){
     var before=agentSignature();
     if(e.type==="log"&&e.line){
       a.logTail=((a.logTail||"")+e.line+"\\n").slice(-65536);
-    }else if(e.type==="status"&&e.status){
+    }else if(e.type==="status"&&e.status&&!a.endedAt){
       a.status=e.status;
       if(e.status==="berjalan"&&!a.startedAt)a.startedAt=Date.now();
     }else if(e.type==="action"&&e.action){
@@ -3366,13 +3399,10 @@ function ensureAgentStream(a){
       a.status=e.status||a.status;
       if(e.result)a.result=e.result;
       if(e.error)a.error=e.error;
-      a.endedAt=Date.now();
-      fetch("/api/agent/"+a.agentId).then(function(r){return r.json();})
-      .then(function(info){mergeLiveAgent(info);renderView();renderTopbar();})
-      .catch(function(){});
+      a.endedAt=a.endedAt||Date.now();
+      refreshAgentDetail(a.agentId);
     }
-    syncAgentLink(a);
-    if(agentSignature()!==before){renderView();renderTopbar();}
+    if(syncAgentLink(a)||agentSignature()!==before){renderView();renderTopbar();}
   };
   es.onerror=function(){/* EventSource retries; poll is fallback */};
 }
@@ -3381,9 +3411,12 @@ function refreshLiveAgents(){
     if(!r.ok)throw new Error("agent list "+r.status);
     return r.json();
   }).then(function(d){
-    var before=agentSignature();
-    (d.agents||[]).forEach(function(info){mergeLiveAgent(info);});
-    if(agentSignature()!==before){renderView();renderTopbar();}
+    var before=agentSignature(),linksChanged=false;
+    (d.agents||[]).forEach(function(info){
+      var a=mergeLiveAgent(info);
+      if(a&&syncAgentLink(a))linksChanged=true;
+    });
+    if(linksChanged||agentSignature()!==before){renderView();renderTopbar();}
   }).catch(function(){});
 }
 function stopLiveAgent(agentId){
@@ -3429,17 +3462,20 @@ function handleVoiceAgentStarted(m){
       detail:"Agen Pi "+status,progress:10,preview:""}]};
     state.tasks.unshift(task);
   }
-  mergeLiveAgent({agentId:m.agentId,task:String(m.task||"Tugas agen"),
+  var a=mergeLiveAgent({agentId:m.agentId,task:String(m.task||"Tugas agen"),
     status:status,queuePosition:m.queuePosition,createdAt:Date.now(),
     queuedAt:Date.now(),startedAt:Date.now(),logTail:""},
     {owned:true,source:"suara",threadId:thread.id,msgId:msg.id,
      taskId:task?task.id:null,threadTitle:thread.title});
+  if(a)syncAgentLink(a);
   save();render();scrollChatBottom();
-  toast(status==="antre"?"Tugas agen masuk antrean":"Agen mulai mengerjakan tugas");
+  if(!a||!agentTerminal(a.status))
+    toast(status==="antre"?"Tugas agen masuk antrean":"Agen mulai mengerjakan tugas");
 }
 function handleVoiceAgentDone(m){
   var a=mergeLiveAgent({agentId:m.agentId,status:m.status,
     result:m.result,error:m.error,endedAt:Date.now()});
+  if(a)syncAgentLink(a);
   if(a&&!a.threadId){
     var thread=threadById(call.threadId)||activeThread()||newThread();
     thread.messages.push({id:uid("m"),role:"luma",ts:Date.now(),
@@ -3450,6 +3486,8 @@ function handleVoiceAgentDone(m){
   save();render();scrollChatBottom();
 }
 function spawnAgent(thread,msg,task,act,introText){
+  var link={owned:true,source:"chat",threadId:thread.id,msgId:msg.id,
+    taskId:task?task.id:null,threadTitle:thread.title};
   var title="Agen Pi: "+String(act.task||"tugas").slice(0,60);
   msg.subtasks=[{id:uid("st"),title:title,status:"menunggu",
     detail:"Mengirim tugas ke agen…",progress:5}];
@@ -3472,32 +3510,34 @@ function spawnAgent(thread,msg,task,act,introText){
     return r.json();
   })
   .then(function(d){
-    var status=d.status==="antre"?"antre":"berjalan";
-    msg.subtasks[0].agentId=d.agentId;
-    msg.subtasks[0].status=status;
-    msg.subtasks[0].detail=status==="antre"
-      ?"Antre posisi "+(d.queuePosition||"")+", menunggu slot agen kosong"
-      :"Agen Pi berjalan";
-    if(task&&task.steps[0])task.steps[0].status=status;
-    mergeLiveAgent({agentId:d.agentId,
+    /* A poll may already have observed this agent while POST was pending. */
+    var known=liveAgents[d.agentId];
+    var a=mergeLiveAgent({agentId:d.agentId,
       task:String(act.task||"Tugas agen").slice(0,120),
       brief:String(act.brief||act.task||"").slice(0,4000),
-      status:status,queuePosition:d.queuePosition,
-      createdAt:Date.now(),queuedAt:Date.now(),startedAt:Date.now(),
-      logTail:""},
-      {owned:true,source:"chat",threadId:thread.id,msgId:msg.id,
-       taskId:task?task.id:null,threadTitle:thread.title});
-    save();render();scrollChatBottom();
-    toast(status==="antre"?"Tugas agen masuk antrean":"Agen mulai mengerjakan tugas");
+      status:d.status,queuePosition:d.queuePosition,
+      createdAt:known?known.createdAt:Date.now()},link);
+    syncAgentLink(a);
+    if(agentTerminal(a.status)){
+      if(!a.endedAt)refreshAgentDetail(a.agentId);
+    }else{
+      toast(a.status==="antre"?"Tugas agen masuk antrean":"Agen mulai mengerjakan tugas");
+    }
+    render();scrollChatBottom();
   })
   .catch(function(err){
-    var s=msg.subtasks[0];s.status="gagal";
-    s.detail=err.message==="gerbang_belum_siap"
-      ?"Gerbang akses belum diatur di server (LUMA_ACCESS_PASSWORD)."
-      :err.message==="agent_antre_penuh"?"Antrean agen sedang penuh."
-      :err.message==="belum_login"?"Silakan masuk dulu."
-      :"Gagal menjalankan agen: "+err.message;
-    if(task&&task.steps[0])task.steps[0].status="gagal";
+    var card=messageInThread(threadById(link.threadId),link.msgId);
+    var s=card&&card.subtasks&&card.subtasks[0];
+    if(s){
+      s.status="gagal";
+      s.detail=err.message==="gerbang_belum_siap"
+        ?"Gerbang akses belum diatur di server (LUMA_ACCESS_PASSWORD)."
+        :err.message==="agent_antre_penuh"?"Antrean agen sedang penuh."
+        :err.message==="belum_login"?"Silakan masuk dulu."
+        :"Gagal menjalankan agen: "+err.message;
+    }
+    var currentTask=state.tasks.find(function(t){return t.id===link.taskId;});
+    if(currentTask&&currentTask.steps[0])currentTask.steps[0].status="gagal";
     save();render();updateComposerButtons();
   });
 }
