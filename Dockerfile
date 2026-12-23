@@ -1,8 +1,8 @@
 # Luma relay — full Live conversation WebSocket relay.
-# Base pinned to a specific version (oven/bun:1.4.4-alpine verified to
+# Base pinned to a specific version (oven/bun:1.5.0-alpine verified to
 # exist on Docker Hub, 2026-12-12). No secrets or .env in the image:
 # configuration arrives via env_file / environment at run time only.
-FROM oven/bun:1.4.4-alpine
+FROM oven/bun:1.5.0-alpine
 
 ENV NODE_ENV=production \
     PORT=8787 \
