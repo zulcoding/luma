@@ -3148,13 +3148,23 @@ function temporaryThreadAction(act){
 function executeWorkspaceAction(rawAct,opts){
   opts=opts||{};
   var act=normalizeActionEnvelope(rawAct);
+  var cached=lumaActCached(state,act.requestId);
+  if(cached)return Promise.resolve(cached);
   var tempResult=temporaryThreadAction(act);
   if(tempResult)return Promise.resolve(tempResult);
   var tierInfo=lumaActTier(state,act);
-  if(act.action==="delete_thread"&&tierInfo.entityId){
-    /* Execute against the ID shown by this confirmation, not a later
-       active thread or another match for the original name. */
-    act.params=Object.assign({},act.params,{threadId:tierInfo.entityId});
+  if(tierInfo.tier==="destructive"){
+    var bound=lumaActBindDeletes(state,act);
+    /* Do not authorize a delete whose target is missing or ambiguous.
+       No operation in the batch has run at this point. */
+    if(bound.failure){
+      lumaActRecord(state,bound.failure);save();
+      if(opts.toast)toast(bound.failure.summary);
+      return Promise.resolve(bound.failure);
+    }
+    act=bound.act;
+    if(act.action==="reorganize_workspace")
+      tierInfo.impact=tierInfo.impact.concat(bound.impact);
   }
   function run(confirmed){
     var out=lumaActExecute(state,act,

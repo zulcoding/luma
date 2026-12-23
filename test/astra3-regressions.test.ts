@@ -118,6 +118,64 @@ test("delete by name cannot retarget if a different thread later matches", async
   expect(c.thread(other).title).toBe("Jadwal bulan depan");
 });
 
+test("batched delete stays bound to the active thread shown before navigation", async () => {
+  const c = client();
+  const action = c.executeWorkspaceAction({ action: "reorganize_workspace", params: {
+    ops: [{ action: "delete_thread", params: {} }],
+  } });
+  const dialog = c.node("#modal").innerHTML;
+  c.openThread(other);
+  c.node("#confirm-ok").onclick!();
+  expect(await action).toMatchObject({ ok: true, entityId: origin });
+  expect(c.thread(origin)).toBeNull();
+  expect(c.thread(other)).not.toBeNull();
+  expect(dialog).toContain("Jadwal hari ini");
+});
+
+test("nested batches require confirmation and bind flat name-based deletes before earlier ops run", async () => {
+  const c = client();
+  const action = c.executeWorkspaceAction({ action: "reorganize_workspace", params: {
+    ops: [{ action: "reorganize_workspace", ops: [
+      { action: "rename_thread", threadId: origin, title: "Renamed" },
+      { action: "rename_thread", threadId: other, title: "Jadwal bulan depan" },
+      { action: "delete_thread", thread: "Jadwal" },
+    ] }],
+  } });
+  expect(c.thread(origin)?.title).toBe("Jadwal hari ini");
+  expect(c.node("#modal").innerHTML).toContain("Jadwal hari ini");
+  c.node("#confirm-ok").onclick!();
+  expect((await action).ok).toBe(true);
+  expect(c.thread(origin)).toBeNull();
+  expect(c.thread(other).title).toBe("Jadwal bulan depan");
+});
+
+test("a batched delete does not fall back when its bound thread disappears", async () => {
+  const c = client();
+  const action = c.executeWorkspaceAction({ action: "reorganize_workspace", params: {
+    ops: [{ action: "delete_thread", threadName: "Jadwal" }],
+  } });
+  const snapshot = structuredClone(c.state());
+  snapshot.threads = snapshot.threads.filter((thread: { id: string }) => thread.id !== origin);
+  snapshot.threads.find((thread: { id: string }) => thread.id === other).title = "Jadwal hari ini";
+  c.replaceState(snapshot);
+  c.node("#confirm-ok").onclick!();
+  expect((await action).ok).toBe(false);
+  expect(c.thread(other).title).toBe("Jadwal hari ini");
+});
+
+test("a batched delete with no resolvable target fails before any operation runs", async () => {
+  const c = client();
+  const action = c.executeWorkspaceAction({ action: "reorganize_workspace", params: {
+    ops: [
+      { action: "rename_thread", threadId: other, title: "New target" },
+      { action: "delete_thread", threadName: "New target" },
+    ],
+  } });
+  expect(c.node("#confirm-ok").onclick).toBeUndefined();
+  expect(await action).toMatchObject({ ok: false, reason: "not_found" });
+  expect(c.thread(other).title).toBe("Belanja mingguan");
+});
+
 test("composer Stop while waiting for chat prevents a late spawn", async () => {
   const c = client();
   c.send("Check report");
