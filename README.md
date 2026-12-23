@@ -207,7 +207,7 @@ tests only — never production.
    `{relayConfigured:true, relayUrl:"wss://…", mode:"live", label:"Terhubung"}`.
    Plain `ws://` is only acceptable for `localhost` development.
 
-The image (`Dockerfile`, pinned `oven/bun:1.4.4-alpine`) copies only
+The image (`Dockerfile`, pinned `oven/bun:1.5.0-alpine`) copies only
 `package.json` + `src/`, runs as the non-root `bun` user, exposes
 8787, and healthchecks `GET /healthz`. Compose adds
 `restart: unless-stopped`, a read-only filesystem with `tmpfs /tmp`,
