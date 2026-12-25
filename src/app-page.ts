@@ -354,11 +354,11 @@ body.auth-pending #app,body.auth-pending #studio,body.auth-pending #orb,body.aut
 </head>
 <body class="auth-pending">
 <div id="app">
-  <aside id="sidebar"></aside>
+  <aside id="sidebar" aria-label="Sidebar percakapan"></aside>
   <div id="sidebar-scrim" aria-hidden="true"></div>
   <div id="main">
     <header id="topbar">
-      <button class="icon-btn" id="hamburger" aria-label="Buka menu"></button>
+      <button class="icon-btn" id="hamburger" aria-label="Buka menu" aria-expanded="false" aria-controls="sidebar"></button>
       <button class="icon-btn" id="sidebar-toggle" aria-label="Perkecil sidebar (Ctrl+B)"></button>
       <div id="breadcrumb"></div>
       <div id="brand-center"><span class="logo">L</span><span>Luma</span></div>
@@ -371,27 +371,27 @@ body.auth-pending #app,body.auth-pending #studio,body.auth-pending #orb,body.aut
       <div id="edit-banner"><span>Mengedit pesan terakhir</span><button id="edit-cancel">Batal</button></div>
       <div id="composer">
         <div id="plus-menu"></div>
-        <button class="comp-btn" id="plus-btn" aria-label="Menu lampiran dan lainnya"></button>
+        <button class="comp-btn" id="plus-btn" aria-label="Menu lampiran dan lainnya" aria-expanded="false" aria-controls="plus-menu"></button>
         <textarea id="composer-input" rows="1" placeholder="Tulis pesan untuk Luma..." aria-label="Tulis pesan untuk Luma"></textarea>
         <button class="comp-btn" id="mic-btn" aria-label="Dikte suara ke teks"></button>
         <button class="comp-btn" id="stop-btn" aria-label="Hentikan jawaban"></button>
         <button class="comp-btn" id="send-btn" aria-label="Kirim pesan" disabled></button>
       </div>
     </div>
-    <nav id="bottom-nav"></nav>
+    <nav id="bottom-nav" aria-label="Navigasi utama"></nav>
   </div>
 </div>
 <aside id="studio" aria-label="Studio"></aside>
 <div id="call-overlay" role="dialog" aria-label="Jendela panggilan Luma">
-  <div id="call-head" aria-label="Pindahkan jendela panggilan"><span class="grip"></span><span>Panggilan Luma</span><span class="hint">seret untuk memindahkan</span></div>
+  <div id="call-head"><span class="grip"></span><span>Panggilan Luma</span><span class="hint">seret untuk memindahkan</span></div>
   <div id="call-orb">L</div>
   <div id="call-timer">00:00</div>
-  <div id="call-status"></div>
+  <div id="call-status" aria-live="polite"></div>
   <div id="speaking-ind"></div>
-  <canvas id="wave" width="280" height="44"></canvas>
+  <canvas id="wave" width="280" height="44" aria-hidden="true"></canvas>
   <div id="call-turns"></div>
   <div id="call-controls"></div>
-  <div id="call-resize" role="button" aria-label="Ubah ukuran"></div>
+  <div id="call-resize" aria-hidden="true"></div>
 </div>
 <div id="orb" role="group" aria-label="Panggilan Luma melayang">
   <button id="orb-avatar" aria-hidden="true" tabindex="-1" title="Perbesar panggilan"><span class="dot"></span><span class="l">L</span></button>
@@ -401,7 +401,7 @@ body.auth-pending #app,body.auth-pending #studio,body.auth-pending #orb,body.aut
   <button class="orb-btn" id="orb-mute" aria-label="Bisukan mikrofon" aria-pressed="false"></button>
   <button class="orb-btn" id="orb-expand" aria-label="Perbesar panggilan"></button>
 </div>
-<div id="modal-back"><div id="modal"></div></div>
+<div id="modal-back"><div id="modal" role="dialog" aria-modal="true" tabindex="-1"></div></div>
 <div id="toast-stack" aria-live="polite"></div>
 <div id="login-gate" role="dialog" aria-modal="true" aria-labelledby="login-title" aria-describedby="login-desc">
   <div class="login-card">
@@ -741,11 +741,11 @@ function threadById(id){
 function spaceThreads(spaceId){return state.threads.filter(function(t){return t.spaceId===spaceId;});}
 function spaceGroups(spaceId){return state.groups.filter(function(g){return g.spaceId===spaceId;});}
 /* ================= modal ================= */
-function openModal(html){var m=$("#modal");m.innerHTML=html;$("#modal-back").classList.add("open");var inp=m.querySelector("input,select");if(inp)setTimeout(function(){inp.focus();if(inp.select)inp.select();},30);}
+function openModal(html){var m=$("#modal");m.innerHTML=html;var h=m.querySelector("h3");if(h){h.id="modal-title";m.setAttribute("aria-labelledby","modal-title");}else m.removeAttribute("aria-labelledby");$("#modal-back").classList.add("open");m.onkeydown=function(e){if(e.key!=="Tab")return;var f=Array.prototype.slice.call(m.querySelectorAll("button,input,select,textarea,[tabindex]")).filter(function(el){return !el.disabled&&el.tabIndex>=0;});if(!f.length){e.preventDefault();m.focus();return;}var first=f[0],last=f[f.length-1];if(e.shiftKey&&(document.activeElement===first||document.activeElement===m)){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}};var inp=m.querySelector("input,select");if(inp)setTimeout(function(){inp.focus();if(inp.select)inp.select();},30);else setTimeout(function(){m.focus();},30);}
 function closeModal(){$("#modal-back").classList.remove("open");$("#modal").innerHTML="";}
 $("#modal-back").addEventListener("click",function(e){if(e.target===this)closeModal();});
 function promptModal(title,label,value,confirmLabel,onOk){
-  openModal("<h3>"+esc(title)+"</h3><label style='font-size:13px;color:var(--muted)'>"+esc(label)+"</label>"+
+  openModal("<h3>"+esc(title)+"</h3><label for='modal-input' style='font-size:13px;color:var(--muted)'>"+esc(label)+"</label>"+
     "<input id='modal-input' value='"+esc(value||"")+"' style='margin-top:6px'>"+
     "<div class='row'><button class='btn' id='modal-cancel'>Batal</button>"+
     "<button class='btn primary' id='modal-ok'>"+esc(confirmLabel||"Simpan")+"</button></div>");
@@ -1023,7 +1023,7 @@ function renderTopbar(){
     ["pengaturan","Pengaturan",ICON.gear,0]
   ];
   nav.innerHTML=items.map(function(it){
-    return "<button data-nav='"+it[0]+"' class='"+(state.prefs.view===it[0]?"active":"")+"'>"+it[2]+"<span>"+it[1]+"</span>"+
+    return "<button data-nav='"+it[0]+"' class='"+(state.prefs.view===it[0]?"active":"")+"'"+(state.prefs.view===it[0]?" aria-current='page'":"")+">"+it[2]+"<span>"+it[1]+"</span>"+
       (it[3]?"<span class='nb-badge'>"+it[3]+"</span>":"")+"</button>";
   }).join("");
   nav.querySelectorAll("[data-nav]").forEach(function(b){
@@ -2036,7 +2036,7 @@ function wireComposer(){
       "<button data-plus='task'>"+ICON.tasks+"Buat tugas: contoh</button>";
     menu.querySelectorAll("[data-plus]").forEach(function(b){
       b.onclick=function(){
-        menu.classList.remove("open");
+        menu.classList.remove("open");$("#plus-btn").setAttribute("aria-expanded","false");
         var act=b.dataset.plus;
         if(act==="attach")toast("Lampiran masih demo — berkas tidak diunggah");
         else if(act==="temp"){
@@ -2054,9 +2054,10 @@ function wireComposer(){
     e.stopPropagation();
     renderPlusMenu();
     menu.classList.toggle("open");
+    this.setAttribute("aria-expanded",menu.classList.contains("open")?"true":"false");
   };
   document.addEventListener("click",function(e){
-    if(!menu.contains(e.target))menu.classList.remove("open");
+    if(!menu.contains(e.target)){menu.classList.remove("open");$("#plus-btn").setAttribute("aria-expanded","false");}
   });
   /* dictation */
   $("#mic-btn").onclick=function(){
@@ -2158,7 +2159,7 @@ function renderStudio(){
         "<div style='font-weight:400;font-size:14px;color:var(--muted);white-space:pre-wrap'>"+esc(slide.body)+"</div></div>";
       h+="<div class='slide-nav'><button class='btn' id='slide-prev' aria-label='Slide sebelumnya'>"+ICON.chevL+"</button>"+
         "<div class='slide-dots'>"+item.slides.map(function(s,i){
-          return "<button data-slide='"+i+"' class='"+(i===studioState.slideIdx?"active":"")+"' aria-label='Slide "+(i+1)+"'></button>";
+          return "<button data-slide='"+i+"' class='"+(i===studioState.slideIdx?"active":"")+"' aria-label='Slide "+(i+1)+"'"+(i===studioState.slideIdx?" aria-current='true'":"")+"></button>";
         }).join("")+"</div>"+
         "<span style='font-size:13px;color:var(--muted)'>"+(studioState.slideIdx+1)+" / "+item.slides.length+"</span>"+
         "<button class='btn' id='slide-next' aria-label='Slide berikutnya'>"+ICON.chevR+"</button></div>";
