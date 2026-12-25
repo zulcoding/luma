@@ -74,6 +74,28 @@ describe("audit log", () => {
     expect(AUDIT_MAX).toBe(500);
   });
 
+  test("ip must parse as IPv4/IPv6, else recorded unknown", () => {
+    const log = new AuditLog();
+    const ipOf = (ip?: string) => log.record("auth.login_fail", { ip }).ip;
+    expect(ipOf("203.0.113.7")).toBe("203.0.113.7");
+    expect(ipOf("::1")).toBe("::1");
+    expect(ipOf("2001:db8::1")).toBe("2001:db8::1");
+    expect(ipOf("::ffff:203.0.113.7")).toBe("::ffff:203.0.113.7");
+    // Zone id stripped, not a free-text channel.
+    expect(ipOf("fe80::1%hunter2secret")).toBe("fe80::1");
+    for (const bad of [
+      "evil-token", "999.1.1.1", "1.2.3", "010.0.0.1", "1.2.3.4.5",
+      "unknown", "", " 203.0.113.7", "203.0.113.7 ", "host.example",
+      "::ffff:999.1.1.1", "password=hunter2",
+    ]) {
+      expect(ipOf(bad)).toBe("unknown");
+    }
+    // Omitted ip stays omitted; non-string is unknown, never echoed.
+    expect(log.record("auth.logout").ip).toBeUndefined();
+    expect(log.record("auth.login_fail", { ip: 42 as never }).ip).toBe("unknown");
+    expect(JSON.stringify(log.list(100))).not.toContain("hunter2");
+  });
+
   test("/api/audit auth-only; login+spawn recorded without secrets", async () => {
     const server = createRelayServer({
       port: 0, hostname: "127.0.0.1", allowedOrigins: ORIGIN,

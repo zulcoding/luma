@@ -3,7 +3,11 @@
  * Allowlist fields only — never passwords, session tokens, task/brief
  * text, transcript, action summaries, or entity names. Action/agent
  * identifiers are charset-clamped; free text has no field to land in.
+ * The ip field must parse as an IPv4/IPv6 address or it is recorded
+ * as "unknown" — a proxy-header token must never pose as an address.
  */
+import { isIP } from "node:net";
+
 export const AUDIT_MAX = 500;
 
 export type AuditType =
@@ -34,6 +38,15 @@ const clampId = (v: unknown): string | undefined => {
   return v.slice(0, 64);
 };
 
+const clampIp = (v: unknown): string | undefined => {
+  if (v === undefined) return undefined;
+  if (typeof v !== "string") return "unknown";
+  // Drop any IPv6 zone id ("%eth0"): isIP accepts arbitrary zone text,
+  // which would smuggle free text into the audit trail.
+  const addr = v.split("%")[0]!;
+  return isIP(addr) ? addr : "unknown";
+};
+
 export class AuditLog {
   readonly #events: AuditEvent[] = [];
   #seq = 0;
@@ -57,7 +70,7 @@ export class AuditLog {
       source: clampId(fields.source),
       agentId: clampId(fields.agentId),
       action: clampId(fields.action),
-      ip: clampId(fields.ip),
+      ip: clampIp(fields.ip),
     };
     for (const k of Object.keys(event) as (keyof AuditEvent)[]) {
       if (event[k] === undefined) delete event[k];
