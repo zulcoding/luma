@@ -35,6 +35,7 @@ import { TEST_PAGE_HTML } from "./test-page.ts";
 import { createAuthGate, parseCookies, SESSION_COOKIE } from "./auth.ts";
 import { AgentManager } from "./agent.ts";
 import { Telemetry } from "./telemetry.ts";
+import { AuditLog } from "./audit.ts";
 import { createHash, randomUUID } from "node:crypto";
 
 /** 16 kHz mono PCM16 = 32,000 bytes/sec; cap a single frame at ~4 s. */
@@ -110,6 +111,8 @@ interface SessionData {
       callId?: string;
       /** Confirm card shown client-side: hold the tool result longer. */
       extend: () => void;
+      action: string;
+      destructive: boolean;
     }
   >;
   /** Agent event subscriptions to drop when the socket closes. */
@@ -132,6 +135,7 @@ export interface RelayServer {
 export function createRelayServer(options: RelayServerOptions): RelayServer {
   const log = options.log ?? ((line: string) => console.log(line));
   const allowedOrigins = parseAllowedOrigins(options.allowedOrigins);
+  const audit = new AuditLog();
   const gate = createAuthGate(
     options.accessPassword ?? process.env.LUMA_ACCESS_PASSWORD,
     log,
@@ -141,6 +145,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         process.env.LUMA_GATE_DISABLED === "1",
       host: options.hostname ?? process.env.HOST ?? "127.0.0.1",
       nodeEnv: options.nodeEnv ?? process.env.NODE_ENV,
+      onAudit: (type, fields) => audit.record(type, fields),
     },
   );
   const telemetry = new Telemetry();
@@ -332,6 +337,11 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         };
       }
       telemetry.agentsSpawned += 1;
+      audit.record("agent.spawn", {
+        source: "voice",
+        agentId: spawned.agentId,
+        outcome: spawned.status,
+      });
       const agentId = spawned.agentId;
       log(
         `[relay] session ${session.id} voice spawn_agent agent=${agentId} status=${spawned.status}`,
@@ -478,6 +488,8 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
           timer,
           callId: call.id || undefined,
           extend: () => arm(120_000),
+          action: call.name,
+          destructive,
         });
         arm(destructive ? 120_000 : 15_000);
         send(ws, {
@@ -579,6 +591,17 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         }));
       }
 
+      // Audit log: auth required, allowlist fields only (audit.ts).
+      if (req.method === "GET" && url.pathname === "/api/audit") {
+        if (!gate.configured) return Response.json({ error: "gerbang_belum_siap" }, { status: 503 });
+        if (!gate.isAuthed(req)) return Response.json({ error: "belum_login" }, { status: 401 });
+        const limit = Number(url.searchParams.get("limit") ?? "100");
+        return Response.json(
+          { events: audit.list(Number.isFinite(limit) ? limit : 100) },
+          { headers: { "cache-control": "no-store" } },
+        );
+      }
+
       // Access gate (CONTRACTS.md section 1). Login/status/logout are
       // reachable unauthenticated; everything else API/WS is guarded.
       if (req.method === "POST" && url.pathname === "/api/login") {
@@ -657,7 +680,14 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
             telemetry.recordError(spawned.error);
             return Response.json({ error: spawned.error }, { status: 429 });
           }
-          if (!spawned.duplicate) telemetry.agentsSpawned += 1;
+          if (!spawned.duplicate) {
+            telemetry.agentsSpawned += 1;
+            audit.record("agent.spawn", {
+              source: "http",
+              agentId: spawned.agentId,
+              outcome: spawned.status,
+            });
+          }
           if (spawned.status === "gagal" && !spawned.duplicate) {
             return Response.json(
               {
@@ -1070,6 +1100,17 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
           case "action.result": {
             const pending = session.pendingActions.get(message.requestId);
             if (pending) {
+              if (pending.destructive) {
+                audit.record("action.confirm_result", {
+                  source: "voice",
+                  action: pending.action,
+                  outcome: message.ok
+                    ? "confirmed"
+                    : message.reason === "denied"
+                      ? "denied"
+                      : "failed",
+                });
+              }
               clearTimeout(pending.timer);
               session.pendingActions.delete(message.requestId);
               pending.resolve({
@@ -1089,6 +1130,12 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
             const pending = session.pendingActions.get(message.requestId);
             if (pending) {
               pending.extend();
+              if (pending.destructive) {
+                audit.record("action.confirm_shown", {
+                  source: "voice",
+                  action: pending.action,
+                });
+              }
               log(
                 `[relay] session ${session.id} voice action pending konfirmasi`,
               );

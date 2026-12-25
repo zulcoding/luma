@@ -159,7 +159,15 @@ export function gateDisableHonored(opts: {
 export function createAuthGate(
   password: string | undefined,
   log: (line: string) => void = () => {},
-  opts: { disabled?: boolean; host?: string; nodeEnv?: string } = {},
+  opts: {
+    disabled?: boolean;
+    host?: string;
+    nodeEnv?: string;
+    onAudit?: (
+      type: "auth.login_ok" | "auth.login_fail" | "auth.rate_limited" | "auth.logout",
+      fields: { ip?: string },
+    ) => void;
+  } = {},
 ): AuthGate {
   const hasPassword = Boolean(password);
   const disableRequested = opts.disabled === true;
@@ -234,6 +242,7 @@ export function createAuthGate(
       failures.set(ip, recent);
       if (recent.length >= RATE_LIMIT_MAX) {
         log(`[auth] login rate-limited ip=${ip}`);
+        opts.onAudit?.("auth.rate_limited", { ip });
         return Response.json(
           { error: "terlalu_banyak_percobaan" },
           { status: 429 },
@@ -253,12 +262,14 @@ export function createAuthGate(
         recent.push(now);
         failures.set(ip, recent);
         log(`[auth] login failed ip=${ip} attempts=${recent.length}`);
+        opts.onAudit?.("auth.login_fail", { ip });
         return Response.json({ error: "kata_sandi_salah" }, { status: 401 });
       }
       failures.delete(ip);
       const token = randomBytes(32).toString("hex");
       sessions.set(token, now + SESSION_TTL_MS);
       log(`[auth] login ok ip=${ip}`);
+      opts.onAudit?.("auth.login_ok", { ip });
       return Response.json(
         { ok: true },
         {
@@ -272,6 +283,7 @@ export function createAuthGate(
     logout(req) {
       const token = parseCookies(req)[SESSION_COOKIE];
       if (token) sessions.delete(token);
+      opts.onAudit?.("auth.logout", {});
       return Response.json(
         { ok: true },
         { headers: { "set-cookie": sessionCookie("", req, 0) } },

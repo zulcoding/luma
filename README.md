@@ -76,7 +76,12 @@ per-check `configured`/`not_configured` states — never secret values.
 `GET /api/metrics` (login required) returns structured counters:
 sessions/reconnects, voice idle/max closes, agent queue-wait and
 turn-latency p50/p95/max, errors by code — counts only, never
-transcript/secrets. Voice cost guardrails: idle close
+transcript/secrets. `GET /api/audit?limit=N` (login required,
+no-store) returns the bounded (500) in-memory audit ring: auth
+login ok/fail/rate-limited/logout, agent spawns (source/agentId/
+status), and destructive voice-action confirm shown/result —
+allowlist fields only, never passwords, tokens, task/brief text,
+transcript, or summaries. Voice cost guardrails: idle close
 (`LUMA_VOICE_IDLE_MS`, default 120s, audible frames/turns reset it)
 and max duration (`LUMA_VOICE_MAX_MS`, default 15m). Pi crash
 recovery: stuck watchdog (`AGENT_STUCK_MS`, default 180s silent =
