@@ -164,16 +164,28 @@ describe("sr semantics: modal dialog", () => {
   });
 
   function fakeModal(withInput: boolean) {
-    const doc: { activeElement: unknown } = { activeElement: null };
-    const mkBtn = (name: string) => ({
+    const doc: { activeElement: unknown; body: object } = {
+      activeElement: null,
+      body: {},
+    };
+    const mkBtn = (name: string, extra: object = {}) => ({
       name,
       disabled: false,
       tabIndex: 0,
+      isConnected: true,
       focus() {
         doc.activeElement = this;
       },
+      ...extra,
     });
+    const caller = mkBtn("caller");
+    const composer = mkBtn("composer");
     const first = mkBtn("first");
+    const hiddenBtn = mkBtn("hidden", { hidden: true });
+    const ariaHiddenBtn = mkBtn("aria-hidden", {
+      getAttribute: (k: string) => (k === "aria-hidden" ? "true" : null),
+    });
+    const zeroBtn = mkBtn("zero-size", { offsetWidth: 0, offsetHeight: 0 });
     const last = mkBtn("last");
     const heading: { id?: string } = {};
     const input = { ...mkBtn("input"), select() {} };
@@ -182,24 +194,55 @@ describe("sr semantics: modal dialog", () => {
       innerHTML: "",
       tabIndex: -1,
       onkeydown: null,
-      querySelector: (sel: string) =>
-        sel === "h3" ? heading : withInput ? input : null,
-      querySelectorAll: () => [first, last],
+      contains: () => false,
+      querySelector: (sel: string) => (sel === "h3" ? heading : null),
+      querySelectorAll: (sel: string) =>
+        sel === "input,select"
+          ? withInput
+            ? [input]
+            : []
+          : [first, hiddenBtn, ariaHiddenBtn, zeroBtn, last],
       setAttribute: (k: string, v: string) => (attrs[k] = v),
       removeAttribute: (k: string) => delete attrs[k],
       focus() {
         doc.activeElement = modal;
       },
     };
-    const back = { classList: { add() {} } };
-    const a = APP_PAGE_HTML.indexOf("function openModal");
-    const b = APP_PAGE_HTML.indexOf("function closeModal", a);
-    const openModal = new Function(
+    const backClasses = new Set<string>();
+    const back = {
+      classList: {
+        add: (c: string) => backClasses.add(c),
+        remove: (c: string) => backClasses.delete(c),
+        contains: (c: string) => backClasses.has(c),
+      },
+      addEventListener() {},
+    };
+    const a = APP_PAGE_HTML.indexOf("var modalReturnFocus");
+    const b = APP_PAGE_HTML.indexOf("function promptModal", a);
+    const api = new Function(
       "$",
       "document",
-      APP_PAGE_HTML.slice(a, b) + "; return openModal;",
-    )((sel: string) => (sel === "#modal" ? modal : back), doc);
-    return { openModal, modal, heading, attrs, doc, first, last, input };
+      APP_PAGE_HTML.slice(a, b) +
+        "; return {openModal:openModal,closeModal:closeModal,dismissModal:dismissModal};",
+    )(
+      (sel: string) =>
+        sel === "#modal" ? modal : sel === "#composer-input" ? composer : back,
+      doc,
+    );
+    return {
+      ...api,
+      modal,
+      heading,
+      attrs,
+      doc,
+      caller,
+      composer,
+      first,
+      hiddenBtn,
+      last,
+      input,
+      backClasses,
+    };
   }
 
   test("dialog is named by its heading and receives focus when it has no input", async () => {
@@ -238,8 +281,94 @@ describe("sr semantics: modal dialog", () => {
     key(ev(true));
     expect(f.doc.activeElement).toBe(f.last);
     expect(prevented).toBe(3);
-    // Non-Tab keys are untouched.
+    // Non-Tab/Escape keys are untouched.
     key({ key: "Enter", shiftKey: false, preventDefault: () => prevented++ });
     expect(prevented).toBe(3);
+  });
+
+  test("Tab trap skips hidden, aria-hidden and zero-size controls", () => {
+    const f = fakeModal(false);
+    f.openModal("<h3>Hapus?</h3>");
+    const key = f.modal.onkeydown as (e: object) => void;
+    const ev = (shiftKey: boolean) => ({
+      key: "Tab",
+      shiftKey,
+      preventDefault() {},
+    });
+    // last visible wraps to first visible, never to a hidden control.
+    f.doc.activeElement = f.last;
+    key(ev(false));
+    expect(f.doc.activeElement).toBe(f.first);
+    f.doc.activeElement = f.first;
+    key(ev(true));
+    expect(f.doc.activeElement).toBe(f.last);
+    // Focus stranded on a hidden control is pulled back into the trap.
+    f.doc.activeElement = f.hiddenBtn;
+    key(ev(false));
+    expect(f.doc.activeElement).toBe(f.first);
+  });
+
+  test("closeModal restores focus to the caller; reopening keeps the original caller", () => {
+    const f = fakeModal(false);
+    f.doc.activeElement = f.caller;
+    f.openModal("<h3>Hapus?</h3>");
+    f.doc.activeElement = f.first;
+    // Replacing modal content while open must not capture an in-modal
+    // control as the return target.
+    f.openModal("<h3>Lain?</h3>");
+    f.closeModal();
+    expect(f.doc.activeElement).toBe(f.caller);
+    expect(f.backClasses.has("open")).toBe(false);
+    // Idempotent: a stray Escape/close after close steals no focus.
+    f.doc.activeElement = f.first;
+    f.closeModal();
+    expect(f.doc.activeElement).toBe(f.first);
+  });
+
+  test("closeModal falls back to the composer when the caller is gone", () => {
+    const f = fakeModal(false);
+    f.caller.isConnected = false;
+    f.doc.activeElement = f.caller;
+    f.openModal("<h3>Hapus?</h3>");
+    f.closeModal();
+    expect(f.doc.activeElement).toBe(f.composer);
+  });
+
+  test("Escape dismisses via onDismiss (confirm queue resolves, not just closes)", () => {
+    const f = fakeModal(false);
+    let dismissed = 0;
+    f.doc.activeElement = f.caller;
+    f.openModal("<h3>Konfirmasi?</h3>", () => {
+      dismissed++;
+      f.closeModal();
+    });
+    const key = f.modal.onkeydown as (e: object) => void;
+    let prevented = 0;
+    let stopped = 0;
+    key({
+      key: "Escape",
+      preventDefault: () => prevented++,
+      stopPropagation: () => stopped++,
+    });
+    expect(dismissed).toBe(1);
+    expect(prevented).toBe(1);
+    expect(stopped).toBe(1);
+    expect(f.doc.activeElement).toBe(f.caller);
+    // Second Escape is a no-op, not a double resolve.
+    f.dismissModal();
+    expect(dismissed).toBe(1);
+  });
+
+  test("Escape without onDismiss simply closes and restores focus", () => {
+    const f = fakeModal(false);
+    f.doc.activeElement = f.caller;
+    f.openModal("<h3>Hapus?</h3>");
+    (f.modal.onkeydown as (e: object) => void)({
+      key: "Escape",
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    expect(f.backClasses.has("open")).toBe(false);
+    expect(f.doc.activeElement).toBe(f.caller);
   });
 });
