@@ -34,13 +34,13 @@ export const APP_PAGE_HTML = `<!doctype html>
 :root{
   --bg:#212121;--sidebar:#171717;--panel:#262626;--panel2:#2a2a2a;--bubble:#2f2f2f;
   --text:#f5f5f5;--muted:#a3a3a3;--border:#3a3a3a;--accent:#f5f5f5;--on-accent:#171717;
-  --hover:#2f2f2f;--mark:#525252;--danger:#f04438;--shadow:0 12px 40px rgba(0,0,0,.5);
+  --hover:#2f2f2f;--mark:#525252;--danger:#f04438;--danger-text:#f97066;--shadow:0 12px 40px rgba(0,0,0,.5);
   --icon:#d4d4d4;--icon-bg:#2f2f2f;
 }
 html[data-theme="light"]{
   --bg:#ffffff;--sidebar:#f9f9f9;--panel:#f4f4f4;--panel2:#ececec;--bubble:#f4f4f4;
   --text:#171717;--muted:#6b6b6b;--border:#e3e3e3;--accent:#171717;--on-accent:#ffffff;
-  --hover:#ececec;--mark:#d4d4d4;--shadow:0 12px 40px rgba(0,0,0,.16);
+  --hover:#ececec;--mark:#d4d4d4;--danger-text:#b42318;--shadow:0 12px 40px rgba(0,0,0,.16);
   --icon:#404040;--icon-bg:#ececec;
 }
 *{box-sizing:border-box;margin:0;padding:0}
@@ -327,7 +327,11 @@ body.auth-pending #app,body.auth-pending #studio,body.auth-pending #orb,body.aut
 .login-card p{color:var(--muted);font-size:14px;margin-bottom:16px;line-height:1.5}
 .login-card input{width:100%;margin-bottom:12px}
 .login-card button{width:100%;background:var(--accent);color:var(--on-accent);border-radius:10px;padding:11px;font-weight:600}
-.login-err{color:var(--danger);font-size:13px;min-height:18px;margin-bottom:8px}
+.login-err{color:var(--danger-text);font-size:13px;min-height:18px;margin-bottom:8px}
+#login-pass:focus-visible,#login-btn:focus-visible,button:focus-visible{outline:2px solid var(--muted);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}
 .settings-row{display:flex;align-items:center;justify-content:space-between;gap:14px;border:1px solid var(--border);background:var(--panel);border-radius:15px;padding:15px 17px;margin-bottom:11px}
 .settings-row .desc{font-size:13px;color:var(--muted);margin-top:2px;line-height:1.5}
 @media (max-width:767px){
@@ -368,7 +372,7 @@ body.auth-pending #app,body.auth-pending #studio,body.auth-pending #orb,body.aut
       <div id="composer">
         <div id="plus-menu"></div>
         <button class="comp-btn" id="plus-btn" aria-label="Menu lampiran dan lainnya"></button>
-        <textarea id="composer-input" rows="1" placeholder="Tulis pesan untuk Luma..."></textarea>
+        <textarea id="composer-input" rows="1" placeholder="Tulis pesan untuk Luma..." aria-label="Tulis pesan untuk Luma"></textarea>
         <button class="comp-btn" id="mic-btn" aria-label="Dikte suara ke teks"></button>
         <button class="comp-btn" id="stop-btn" aria-label="Hentikan jawaban"></button>
         <button class="comp-btn" id="send-btn" aria-label="Kirim pesan" disabled></button>
@@ -405,7 +409,7 @@ body.auth-pending #app,body.auth-pending #studio,body.auth-pending #orb,body.aut
     <h1 id="login-title" tabindex="-1">Masuk ke Luma</h1>
     <p id="login-desc">Aplikasi ini dilindungi kata sandi. Masukkan kata sandi untuk melanjutkan.</p>
     <div class="login-err" id="login-err" role="alert"></div>
-    <input type="password" id="login-pass" placeholder="Kata sandi" autocomplete="current-password">
+    <input type="password" id="login-pass" placeholder="Kata sandi" aria-label="Kata sandi" autocomplete="current-password">
     <button id="login-btn">Masuk</button>
   </div>
 </div>
