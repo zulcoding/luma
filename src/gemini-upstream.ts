@@ -665,6 +665,11 @@ export class GeminiUpstreamConnector implements UpstreamConnector {
     this.#log = options.log ?? ((line) => console.log(line));
   }
 
+  /** Ready only when start() would not refuse for missing config. */
+  get configured(): boolean {
+    return Boolean(this.#config.apiKey && this.#config.model);
+  }
+
   async start(callbacks: UpstreamCallbacks): Promise<UpstreamSession> {
     const { apiKey, model, endpoint, voice, systemInstruction, language } =
       this.#config;

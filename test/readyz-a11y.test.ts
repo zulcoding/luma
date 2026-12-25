@@ -1,0 +1,152 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { createRelayServer, type RelayServer } from "../src/server.ts";
+import { MockUpstreamConnector, type UpstreamConnector } from "../src/upstream.ts";
+import { GeminiUpstreamConnector } from "../src/gemini-upstream.ts";
+import { APP_PAGE_HTML } from "../src/app-page.ts";
+
+const servers: RelayServer[] = [];
+const savedBrainKey = process.env.NINEROUTER_API_KEY;
+
+function start(opts: { password?: string; upstream?: UpstreamConnector } = {}) {
+  const server = createRelayServer({
+    port: 0,
+    hostname: "127.0.0.1",
+    allowedOrigins: "https://luma.example",
+    upstream: opts.upstream ?? new MockUpstreamConnector(),
+    log: () => {},
+    accessPassword: opts.password ?? "",
+    agentRunner: "mock",
+  });
+  servers.push(server);
+  return `http://127.0.0.1:${server.port}`;
+}
+
+afterAll(async () => {
+  if (savedBrainKey === undefined) delete process.env.NINEROUTER_API_KEY;
+  else process.env.NINEROUTER_API_KEY = savedBrainKey;
+  for (const s of servers) await s.stop();
+});
+
+describe("/readyz", () => {
+  test("200 only when brain+gate+upstream configured, no secrets", async () => {
+    process.env.NINEROUTER_API_KEY = "test-brain-key-value";
+    const base = start({ password: "kata-sandi-uji" });
+    const res = await fetch(`${base}/readyz`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const body = await res.json();
+    expect(body).toEqual({
+      ok: true,
+      ready: true,
+      checks: { brain: "configured", gate: "configured", upstream: "configured" },
+    });
+    expect(JSON.stringify(body)).not.toContain("test-brain-key-value");
+    expect(JSON.stringify(body)).not.toContain("kata-sandi-uji");
+  });
+
+  test("503 when brain missing (healthz stays 200 liveness)", async () => {
+    delete process.env.NINEROUTER_API_KEY;
+    const base = start({ password: "kata-sandi-uji" });
+    const res = await fetch(`${base}/readyz`);
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.ready).toBe(false);
+    expect(body.checks.brain).toBe("not_configured");
+    expect((await fetch(`${base}/healthz`)).status).toBe(200);
+  });
+
+  test("503 when gate not configured", async () => {
+    process.env.NINEROUTER_API_KEY = "test-brain-key-value";
+    const base = start({ password: "" });
+    const res = await fetch(`${base}/readyz`);
+    expect(res.status).toBe(503);
+    expect((await res.json()).checks.gate).toBe("not_configured");
+  });
+
+  test("503 when upstream not configured; Gemini connector reports it", async () => {
+    process.env.NINEROUTER_API_KEY = "test-brain-key-value";
+    expect(new GeminiUpstreamConnector({ apiKey: "" }).configured).toBe(false);
+    expect(new GeminiUpstreamConnector({ apiKey: "k" }).configured).toBe(true);
+    expect(
+      new GeminiUpstreamConnector({ apiKey: "k", model: "" }).configured,
+    ).toBe(false);
+    const base = start({
+      password: "kata-sandi-uji",
+      upstream: new GeminiUpstreamConnector({ apiKey: "" }),
+    });
+    const res = await fetch(`${base}/readyz`);
+    expect(res.status).toBe(503);
+    expect((await res.json()).checks.upstream).toBe("not_configured");
+  });
+});
+
+describe("login dialog a11y", () => {
+  test("dialog name/description bound to heading/desc, error is alert", () => {
+    expect(APP_PAGE_HTML).toContain(
+      'role="dialog" aria-modal="true" aria-labelledby="login-title" aria-describedby="login-desc"',
+    );
+    expect(APP_PAGE_HTML).not.toContain('aria-label="Masuk ke Luma"');
+    expect(APP_PAGE_HTML).toContain('<h1 id="login-title" tabindex="-1">');
+    expect(APP_PAGE_HTML).toContain('id="login-err" role="alert"');
+  });
+
+  async function authCase(resp: unknown) {
+    const focused: string[] = [];
+    const mk = (name: string) => ({
+      textContent: "",
+      disabled: false,
+      style: {} as Record<string, string>,
+      focus: () => focused.push(name),
+      classes: new Set<string>(),
+      classList: {
+        add(c: string) { (this as any).owner.classes.add(c); },
+        remove(c: string) { (this as any).owner.classes.delete(c); },
+      } as any,
+    });
+    const gate: any = mk("gate");
+    gate.classList.owner = gate;
+    const els: Record<string, any> = {
+      "#login-gate": gate,
+      "#login-err": mk("err"),
+      "#login-title": mk("title"),
+      "#login-desc": mk("desc"),
+      "#login-pass": mk("pass"),
+      "#login-btn": mk("btn"),
+    };
+    const body: any = mk("body");
+    body.classList.owner = body;
+    body.classes.add("auth-pending");
+    const a = APP_PAGE_HTML.indexOf("function checkAuth");
+    const b = APP_PAGE_HTML.indexOf("function wireLogin", a);
+    const src = APP_PAGE_HTML.slice(a, b);
+    const fn = new Function("fetch", "document", "$", src + "; return checkAuth;")(
+      async () => resp,
+      { body },
+      (s: string) => els[s],
+    );
+    fn();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    return { els, focused };
+  }
+
+  test("setup notice: heading is dialog name and receives focus", async () => {
+    const { els, focused } = await authCase({
+      ok: true,
+      status: 200,
+      json: async () => ({ gate: "not_configured", authed: false }),
+    });
+    expect(els["#login-title"].textContent).toBe("Luma belum siap");
+    expect(focused).toEqual(["title"]);
+  });
+
+  test("login prompt: password field receives focus", async () => {
+    const { els, focused } = await authCase({
+      ok: true,
+      status: 200,
+      json: async () => ({ gate: "configured", authed: false }),
+    });
+    expect(els["#login-title"].textContent).toBe("Masuk ke Luma");
+    expect(focused).toEqual(["pass"]);
+  });
+});

@@ -538,6 +538,34 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
         });
       }
 
+      // Readiness (vs healthz liveness): 200 only when brain, gate
+      // and upstream are all configured; 503 otherwise. States only,
+      // never secret values or model/key material. No auth: load
+      // balancers/orchestrators probe it before any login exists.
+      if (req.method === "GET" && url.pathname === "/readyz") {
+        const checks = {
+          brain: process.env.NINEROUTER_API_KEY
+            ? "configured"
+            : "not_configured",
+          gate: gate.state,
+          upstream:
+            options.upstream.configured === false
+              ? "not_configured"
+              : "configured",
+        } as const;
+        const ready =
+          checks.brain === "configured" &&
+          gate.configured &&
+          checks.upstream === "configured";
+        return Response.json(
+          { ok: ready, ready, checks },
+          {
+            status: ready ? 200 : 503,
+            headers: { "cache-control": "no-store" },
+          },
+        );
+      }
+
       // Detailed metrics: auth required, counters only.
       if (req.method === "GET" && url.pathname === "/api/metrics") {
         if (!gate.configured) return Response.json({ error: "gerbang_belum_siap" }, { status: 503 });

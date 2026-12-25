@@ -70,6 +70,9 @@ transcript content, resumption handles, and credentials never are.
 brain/gate status and agent counts (`agentsActive` running,
 `agentsQueued` antre, `agentsMaxConcurrent`) plus a telemetry summary
 (sessions started/stopped, reconnects, errors total).
+`GET /readyz` is readiness (healthz is liveness): 200 only when
+brain, access gate, and upstream are all configured, else 503 with
+per-check `configured`/`not_configured` states — never secret values.
 `GET /api/metrics` (login required) returns structured counters:
 sessions/reconnects, voice idle/max closes, agent queue-wait and
 turn-latency p50/p95/max, errors by code — counts only, never
