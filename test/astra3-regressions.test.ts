@@ -19,6 +19,8 @@ class Element extends EventTarget {
   querySelector() { return null; }
   querySelectorAll() { return []; }
   setAttribute() {}
+  removeAttribute() {}
+  focus() {}
 }
 
 function client() {
