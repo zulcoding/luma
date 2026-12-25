@@ -83,6 +83,9 @@ export interface UpstreamSession {
 
 export interface UpstreamConnector {
   readonly name: string;
+  /** Readiness: required config present (never exposes the value).
+   * Undefined = injected connector assumed ready (tests/custom). */
+  readonly configured?: boolean;
   start: (callbacks: UpstreamCallbacks) => Promise<UpstreamSession>;
 }
 
@@ -164,6 +167,7 @@ export function mockLumaAudioFrame(frameIndex = 0): Uint8Array {
  */
 export class MockUpstreamConnector implements UpstreamConnector {
   readonly name = "mock";
+  readonly configured = true;
   readonly #script: readonly MockScriptStep[];
 
   constructor(script: readonly MockScriptStep[] = DEFAULT_MOCK_SCRIPT) {

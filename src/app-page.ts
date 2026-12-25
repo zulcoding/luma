@@ -399,12 +399,12 @@ body.auth-pending #app,body.auth-pending #studio,body.auth-pending #orb,body.aut
 </div>
 <div id="modal-back"><div id="modal"></div></div>
 <div id="toast-stack" aria-live="polite"></div>
-<div id="login-gate" role="dialog" aria-label="Masuk ke Luma">
+<div id="login-gate" role="dialog" aria-modal="true" aria-labelledby="login-title" aria-describedby="login-desc">
   <div class="login-card">
     <div class="logo">L</div>
-    <h1 id="login-title">Masuk ke Luma</h1>
+    <h1 id="login-title" tabindex="-1">Masuk ke Luma</h1>
     <p id="login-desc">Aplikasi ini dilindungi kata sandi. Masukkan kata sandi untuk melanjutkan.</p>
-    <div class="login-err" id="login-err"></div>
+    <div class="login-err" id="login-err" role="alert"></div>
     <input type="password" id="login-pass" placeholder="Kata sandi" autocomplete="current-password">
     <button id="login-btn">Masuk</button>
   </div>
@@ -2967,8 +2967,14 @@ function checkAuth(){
        configured/disabled + authed status opens it. */
     document.body.classList.add("auth-pending");
     loginForm(setup);gate.classList.add("show");
+    /* Dialog name follows the heading via aria-labelledby, so the
+       setup notice is announced as "Luma belum siap", not login. */
     title.textContent=heading;desc.textContent=message;
     err.textContent=error||"";
+    /* Move focus into the dialog: setup notice has no form, so the
+       heading takes focus; login goes straight to the password. */
+    var target=setup?title:pass;
+    if(target&&target.focus)target.focus();
   }
   fetch("/api/auth/status").then(function(r){
     if(!r.ok)throw new Error("auth_status_"+r.status);

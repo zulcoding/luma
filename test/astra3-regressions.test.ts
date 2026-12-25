@@ -275,3 +275,63 @@ test("poll result before spawn acknowledgement survives a replaced chat card", a
   await flush();
   expect(c.node("#view").innerHTML).toContain("Polled result");
 });
+
+test("nested space delete stays bound when earlier ops rename another space to its name", async () => {
+  const c = client();
+  const action = c.executeWorkspaceAction({ action: "reorganize_workspace", params: {
+    ops: [{ action: "reorganize_workspace", ops: [
+      { action: "rename_space", spaceId: "sp-kerja", name: "Arsip" },
+      { action: "rename_space", spaceId: "sp-pribadi", name: "Kerja" },
+      { action: "delete_space", spaceName: "Kerja" },
+    ] }],
+  } });
+  expect(c.node("#modal").innerHTML).toContain("Kerja");
+  c.node("#confirm-ok").onclick!();
+  expect((await action).ok).toBe(true);
+  expect(c.state().spaces.map((s: { id: string }) => s.id)).not.toContain("sp-kerja");
+  expect(c.state().spaces.find((s: { id: string }) => s.id === "sp-pribadi")?.name).toBe("Kerja");
+});
+
+test("nested group delete stays bound when earlier ops rename another group to its name", async () => {
+  const c = client();
+  const action = c.executeWorkspaceAction({ action: "reorganize_workspace", params: {
+    ops: [{ action: "reorganize_workspace", ops: [
+      { action: "rename_group", groupId: "gr-rencana", name: "Arsip" },
+      { action: "rename_group", groupId: "gr-belanja", name: "Rencana" },
+      { action: "delete_group", groupName: "Rencana" },
+    ] }],
+  } });
+  expect(c.node("#modal").innerHTML).toContain("Rencana");
+  c.node("#confirm-ok").onclick!();
+  expect((await action).ok).toBe(true);
+  expect(c.state().groups.map((g: { id: string }) => g.id)).not.toContain("gr-rencana");
+  expect(c.state().groups.find((g: { id: string }) => g.id === "gr-belanja")?.name).toBe("Rencana");
+});
+
+test("nested space delete does not fall back when its bound space disappears", async () => {
+  const c = client();
+  const action = c.executeWorkspaceAction({ action: "reorganize_workspace", params: {
+    ops: [{ action: "delete_space", spaceName: "Riset" }],
+  } });
+  const snapshot = structuredClone(c.state());
+  snapshot.spaces = snapshot.spaces.filter((s: { id: string }) => s.id !== "sp-riset");
+  snapshot.spaces.find((s: { id: string }) => s.id === "sp-kerja").name = "Riset";
+  c.replaceState(snapshot);
+  c.node("#confirm-ok").onclick!();
+  expect((await action).ok).toBe(false);
+  expect(c.state().spaces.find((s: { id: string }) => s.id === "sp-kerja")?.name).toBe("Riset");
+});
+
+test("nested group delete does not fall back when its bound group disappears", async () => {
+  const c = client();
+  const action = c.executeWorkspaceAction({ action: "reorganize_workspace", params: {
+    ops: [{ action: "delete_group", groupName: "Rencana" }],
+  } });
+  const snapshot = structuredClone(c.state());
+  snapshot.groups = snapshot.groups.filter((g: { id: string }) => g.id !== "gr-rencana");
+  snapshot.groups.find((g: { id: string }) => g.id === "gr-belanja").name = "Rencana";
+  c.replaceState(snapshot);
+  c.node("#confirm-ok").onclick!();
+  expect((await action).ok).toBe(false);
+  expect(c.state().groups.find((g: { id: string }) => g.id === "gr-belanja")?.name).toBe("Rencana");
+});
