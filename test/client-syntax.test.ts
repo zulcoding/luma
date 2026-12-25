@@ -28,7 +28,9 @@ test("floating call window present in served page", () => {
   expect(APP_PAGE_HTML).toContain("luma_call_window_v1");
   expect(APP_PAGE_HTML).toContain('id="call-head"');
   expect(APP_PAGE_HTML).toContain('id="call-resize"');
-  expect(APP_PAGE_HTML).toContain("Pindahkan jendela panggilan");
+  // Drag hint is visible text; the old aria-label on the plain #call-head
+  // div was prohibited naming (ignored by AT) — see sr-semantics.test.ts.
+  expect(APP_PAGE_HTML).toContain("seret untuk memindahkan");
   // Default call start is the compact floating icon; expand opens float.
   expect(APP_PAGE_HTML).toContain('view:"orb"');
   expect(APP_PAGE_HTML).toContain('setCallView("float")');
