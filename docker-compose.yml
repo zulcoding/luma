@@ -6,7 +6,12 @@
 #
 #   cp .env.example luma-relay.env   # then edit ON THE SERVER
 #   chmod 600 luma-relay.env
-#   docker compose up -d --build
+#   LUMA_BUILD_SHA="$(git rev-parse HEAD)" docker compose up -d --build
+#
+# LUMA_BUILD_SHA is passed as a build arg and baked into the image
+# so /healthz + /readyz report the exact deployed commit. Omitting
+# it builds/reports "unknown" (fail-closed, never a stale SHA from
+# the runtime env file). Always pass the full HEAD on deploy.
 #
 # The container binds 0.0.0.0 internally; the host port is published on
 # 127.0.0.1 only, because a TLS reverse proxy fronts it for wss://.
@@ -15,6 +20,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        LUMA_BUILD_SHA: ${LUMA_BUILD_SHA:-unknown}
     image: luma-relay:latest
     container_name: luma-relay
     restart: unless-stopped
