@@ -174,6 +174,8 @@ describe("buildSha marker", () => {
     const dockerfile = await Bun.file(new URL("../Dockerfile", import.meta.url)).text();
     expect(dockerfile).toContain("ARG LUMA_BUILD_SHA=unknown");
     expect(dockerfile).toContain("ENV LUMA_BUILD_SHA_BAKED=${LUMA_BUILD_SHA}");
+    const readme = await Bun.file(new URL("../README.md", import.meta.url)).text();
+    expect(readme).toContain('LUMA_BUILD_SHA="$(git rev-parse HEAD)" docker compose up -d --build');
   });
   test("both endpoints report full baked SHA, ignoring stale runtime", async () => {
     const full = "f7d01c823cb33e60a9c321b8456dcd5735c28ac8";
