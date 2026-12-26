@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { createRelayServer, type RelayServer } from "../src/server.ts";
+import { buildSha, createRelayServer, type RelayServer } from "../src/server.ts";
 import { MockUpstreamConnector, type UpstreamConnector } from "../src/upstream.ts";
 import { GeminiUpstreamConnector } from "../src/gemini-upstream.ts";
 import { APP_PAGE_HTML } from "../src/app-page.ts";
@@ -39,6 +39,7 @@ describe("/readyz", () => {
       ok: true,
       ready: true,
       checks: { brain: "configured", gate: "configured", upstream: "configured" },
+      buildSha: "unknown",
     });
     expect(JSON.stringify(body)).not.toContain("test-brain-key-value");
     expect(JSON.stringify(body)).not.toContain("kata-sandi-uji");
@@ -148,5 +149,63 @@ describe("login dialog a11y", () => {
     });
     expect(els["#login-title"].textContent).toBe("Masuk ke Luma");
     expect(focused).toEqual(["pass"]);
+  });
+});
+
+describe("buildSha marker", () => {
+  test("echoes only hex SHA, fail-closed otherwise", () => {
+    expect(buildSha({ LUMA_BUILD_SHA: "88432E89569F" })).toBe("88432e89569f");
+    expect(buildSha({})).toBe("unknown");
+    expect(buildSha({ LUMA_BUILD_SHA: "unknown" })).toBe("unknown");
+    expect(buildSha({ LUMA_BUILD_SHA: "not a sha; secret" })).toBe("unknown");
+    expect(buildSha({ LUMA_BUILD_SHA: "abc" })).toBe("unknown");
+  });
+  test("baked SHA wins over stale runtime env; baked unknown stays unknown", () => {
+    const full = "f7d01c823cb33e60a9c321b8456dcd5735c28ac8";
+    expect(buildSha({ LUMA_BUILD_SHA_BAKED: full, LUMA_BUILD_SHA: "88432e89569f" })).toBe(full);
+    expect(buildSha({ LUMA_BUILD_SHA_BAKED: "unknown", LUMA_BUILD_SHA: full })).toBe("unknown");
+    expect(buildSha({ LUMA_BUILD_SHA_BAKED: "bogus", LUMA_BUILD_SHA: full })).toBe("unknown");
+    expect(buildSha({ LUMA_BUILD_SHA: full })).toBe(full);
+  });
+  test("compose passes build arg + documented full-HEAD command (offline)", async () => {
+    const compose = await Bun.file(new URL("../docker-compose.yml", import.meta.url)).text();
+    expect(compose).toContain("LUMA_BUILD_SHA: ${LUMA_BUILD_SHA:-unknown}");
+    expect(compose).toContain('LUMA_BUILD_SHA="$(git rev-parse HEAD)" docker compose up -d --build');
+    const dockerfile = await Bun.file(new URL("../Dockerfile", import.meta.url)).text();
+    expect(dockerfile).toContain("ARG LUMA_BUILD_SHA=unknown");
+    expect(dockerfile).toContain("ENV LUMA_BUILD_SHA_BAKED=${LUMA_BUILD_SHA}");
+    const readme = await Bun.file(new URL("../README.md", import.meta.url)).text();
+    expect(readme).toContain('LUMA_BUILD_SHA="$(git rev-parse HEAD)" docker compose up -d --build');
+  });
+  test("both endpoints report full baked SHA, ignoring stale runtime", async () => {
+    const full = "f7d01c823cb33e60a9c321b8456dcd5735c28ac8";
+    const prevBaked = process.env.LUMA_BUILD_SHA_BAKED;
+    const prev = process.env.LUMA_BUILD_SHA;
+    process.env.LUMA_BUILD_SHA_BAKED = full;
+    process.env.LUMA_BUILD_SHA = "88432e89569f";
+    process.env.NINEROUTER_API_KEY = "test-brain-key-value";
+    try {
+      const base = start({ password: "kata-sandi-uji" });
+      expect((await (await fetch(`${base}/healthz`)).json()).buildSha).toBe(full);
+      expect((await (await fetch(`${base}/readyz`)).json()).buildSha).toBe(full);
+    } finally {
+      if (prevBaked === undefined) delete process.env.LUMA_BUILD_SHA_BAKED;
+      else process.env.LUMA_BUILD_SHA_BAKED = prevBaked;
+      if (prev === undefined) delete process.env.LUMA_BUILD_SHA;
+      else process.env.LUMA_BUILD_SHA = prev;
+    }
+  });
+  test("healthz carries marker without env leak", async () => {
+    const prev = process.env.LUMA_BUILD_SHA;
+    process.env.LUMA_BUILD_SHA = "leak-me-not";
+    try {
+      const base = start({ password: "kata-sandi-uji" });
+      const body = await (await fetch(`${base}/healthz`)).json();
+      expect(body.buildSha).toBe("unknown");
+      expect(JSON.stringify(body)).not.toContain("leak-me-not");
+    } finally {
+      if (prev === undefined) delete process.env.LUMA_BUILD_SHA;
+      else process.env.LUMA_BUILD_SHA = prev;
+    }
   });
 });

@@ -4,6 +4,13 @@
 # configuration arrives via env_file / environment at run time only.
 FROM oven/bun:1.5.0-alpine
 
+# Exact source SHA for /healthz+/readyz deploy verification.
+# Pass: docker build --build-arg LUMA_BUILD_SHA=$(git rev-parse HEAD)
+ARG LUMA_BUILD_SHA=unknown
+# Baked (not runtime) name: a stale LUMA_BUILD_SHA in the runtime
+# env_file can never override the image's exact build identity.
+ENV LUMA_BUILD_SHA_BAKED=${LUMA_BUILD_SHA}
+
 ENV NODE_ENV=production \
     PORT=8787 \
     HOST=0.0.0.0 \

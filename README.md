@@ -181,12 +181,18 @@ tests only — never production.
    # GEMINI_API_KEY pasted directly there — never through chat,
    # the repo, or the client bundle.
    ```
-3. Build and start:
+3. Build and start, baking the exact commit into the image so
+   `/healthz` + `/readyz` report it as `buildSha` (omitting
+   `LUMA_BUILD_SHA` reports `"unknown"` — never a stale runtime
+   env value; do not set it in `luma-relay.env`):
 
    ```bash
-   docker compose up -d --build
+   LUMA_BUILD_SHA="$(git rev-parse HEAD)" docker compose up -d --build
    docker compose ps
+   # Verify BOTH endpoints report the full expected SHA:
+   git rev-parse HEAD
    curl -s http://127.0.0.1:8787/healthz
+   curl -s http://127.0.0.1:8787/readyz
    ```
 4. Smoke-test against the container. First with `UPSTREAM=mock` in the
    env file (scripted exchange, no Google call, no key needed):

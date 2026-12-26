@@ -132,6 +132,22 @@ export interface RelayServer {
   stop: () => Promise<void>;
 }
 
+/** Build identity for deploy verification: exact git SHA baked at
+ * image build (Dockerfile ARG -> LUMA_BUILD_SHA_BAKED). When the
+ * baked key is present (always, in the Docker image) it is the only
+ * source — a stale runtime LUMA_BUILD_SHA from an env_file can
+ * neither override a real baked SHA nor resurrect one when the
+ * image was built without it ("unknown"). Non-Docker (systemd)
+ * runs have no baked key and may set LUMA_BUILD_SHA at runtime.
+ * Sanitized fail-closed: only a 7-40 char hex SHA is echoed on
+ * unauthenticated healthz/readyz, anything else -> "unknown", so
+ * no env value can leak through the probe endpoints. */
+export function buildSha(env: Record<string, string | undefined> = process.env): string {
+  const raw = "LUMA_BUILD_SHA_BAKED" in env ? env.LUMA_BUILD_SHA_BAKED : env.LUMA_BUILD_SHA;
+  const v = (raw ?? "").trim().toLowerCase();
+  return /^[0-9a-f]{7,40}$/.test(v) ? v : "unknown";
+}
+
 export function createRelayServer(options: RelayServerOptions): RelayServer {
   const log = options.log ?? ((line: string) => console.log(line));
   const allowedOrigins = parseAllowedOrigins(options.allowedOrigins);
@@ -532,6 +548,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
       if (url.pathname === "/healthz") {
         return Response.json({
           ok: true,
+          buildSha: buildSha(),
           activeSessions: sessions.size,
           upstream: options.upstream.name,
           brain: process.env.NINEROUTER_API_KEY ? "configured" : "not_configured",
@@ -570,7 +587,7 @@ export function createRelayServer(options: RelayServerOptions): RelayServer {
           gate.configured &&
           checks.upstream === "configured";
         return Response.json(
-          { ok: ready, ready, checks },
+          { ok: ready, ready, checks, buildSha: buildSha() },
           {
             status: ready ? 200 : 503,
             headers: { "cache-control": "no-store" },
