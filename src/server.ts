@@ -132,13 +132,19 @@ export interface RelayServer {
   stop: () => Promise<void>;
 }
 
-/** Build identity for deploy verification: exact git SHA injected at
- * image build (Dockerfile ARG) or runtime env. Sanitized fail-closed:
- * only a 7-40 char hex SHA is echoed on unauthenticated healthz/readyz,
- * anything else (unset, "unknown", arbitrary env text) -> "unknown",
- * so no env value can leak through the probe endpoints. */
+/** Build identity for deploy verification: exact git SHA baked at
+ * image build (Dockerfile ARG -> LUMA_BUILD_SHA_BAKED). When the
+ * baked key is present (always, in the Docker image) it is the only
+ * source — a stale runtime LUMA_BUILD_SHA from an env_file can
+ * neither override a real baked SHA nor resurrect one when the
+ * image was built without it ("unknown"). Non-Docker (systemd)
+ * runs have no baked key and may set LUMA_BUILD_SHA at runtime.
+ * Sanitized fail-closed: only a 7-40 char hex SHA is echoed on
+ * unauthenticated healthz/readyz, anything else -> "unknown", so
+ * no env value can leak through the probe endpoints. */
 export function buildSha(env: Record<string, string | undefined> = process.env): string {
-  const v = (env.LUMA_BUILD_SHA ?? "").trim().toLowerCase();
+  const raw = "LUMA_BUILD_SHA_BAKED" in env ? env.LUMA_BUILD_SHA_BAKED : env.LUMA_BUILD_SHA;
+  const v = (raw ?? "").trim().toLowerCase();
   return /^[0-9a-f]{7,40}$/.test(v) ? v : "unknown";
 }
 
