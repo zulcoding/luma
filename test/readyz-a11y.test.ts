@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { createRelayServer, type RelayServer } from "../src/server.ts";
+import { buildSha, createRelayServer, type RelayServer } from "../src/server.ts";
 import { MockUpstreamConnector, type UpstreamConnector } from "../src/upstream.ts";
 import { GeminiUpstreamConnector } from "../src/gemini-upstream.ts";
 import { APP_PAGE_HTML } from "../src/app-page.ts";
@@ -39,6 +39,7 @@ describe("/readyz", () => {
       ok: true,
       ready: true,
       checks: { brain: "configured", gate: "configured", upstream: "configured" },
+      buildSha: "unknown",
     });
     expect(JSON.stringify(body)).not.toContain("test-brain-key-value");
     expect(JSON.stringify(body)).not.toContain("kata-sandi-uji");
@@ -148,5 +149,28 @@ describe("login dialog a11y", () => {
     });
     expect(els["#login-title"].textContent).toBe("Masuk ke Luma");
     expect(focused).toEqual(["pass"]);
+  });
+});
+
+describe("buildSha marker", () => {
+  test("echoes only hex SHA, fail-closed otherwise", () => {
+    expect(buildSha({ LUMA_BUILD_SHA: "88432E89569F" })).toBe("88432e89569f");
+    expect(buildSha({})).toBe("unknown");
+    expect(buildSha({ LUMA_BUILD_SHA: "unknown" })).toBe("unknown");
+    expect(buildSha({ LUMA_BUILD_SHA: "not a sha; secret" })).toBe("unknown");
+    expect(buildSha({ LUMA_BUILD_SHA: "abc" })).toBe("unknown");
+  });
+  test("healthz carries marker without env leak", async () => {
+    const prev = process.env.LUMA_BUILD_SHA;
+    process.env.LUMA_BUILD_SHA = "leak-me-not";
+    try {
+      const base = start({ password: "kata-sandi-uji" });
+      const body = await (await fetch(`${base}/healthz`)).json();
+      expect(body.buildSha).toBe("unknown");
+      expect(JSON.stringify(body)).not.toContain("leak-me-not");
+    } finally {
+      if (prev === undefined) delete process.env.LUMA_BUILD_SHA;
+      else process.env.LUMA_BUILD_SHA = prev;
+    }
   });
 });
