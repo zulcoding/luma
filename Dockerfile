@@ -4,6 +4,11 @@
 # configuration arrives via env_file / environment at run time only.
 FROM oven/bun:1.5.0-alpine
 
+# Exact source SHA for /healthz+/readyz deploy verification.
+# Pass: docker build --build-arg LUMA_BUILD_SHA=$(git rev-parse HEAD)
+ARG LUMA_BUILD_SHA=unknown
+ENV LUMA_BUILD_SHA=${LUMA_BUILD_SHA}
+
 ENV NODE_ENV=production \
     PORT=8787 \
     HOST=0.0.0.0 \
