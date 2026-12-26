@@ -160,6 +160,39 @@ describe("buildSha marker", () => {
     expect(buildSha({ LUMA_BUILD_SHA: "not a sha; secret" })).toBe("unknown");
     expect(buildSha({ LUMA_BUILD_SHA: "abc" })).toBe("unknown");
   });
+  test("baked SHA wins over stale runtime env; baked unknown stays unknown", () => {
+    const full = "f7d01c823cb33e60a9c321b8456dcd5735c28ac8";
+    expect(buildSha({ LUMA_BUILD_SHA_BAKED: full, LUMA_BUILD_SHA: "88432e89569f" })).toBe(full);
+    expect(buildSha({ LUMA_BUILD_SHA_BAKED: "unknown", LUMA_BUILD_SHA: full })).toBe("unknown");
+    expect(buildSha({ LUMA_BUILD_SHA_BAKED: "bogus", LUMA_BUILD_SHA: full })).toBe("unknown");
+    expect(buildSha({ LUMA_BUILD_SHA: full })).toBe(full);
+  });
+  test("compose passes build arg + documented full-HEAD command (offline)", async () => {
+    const compose = await Bun.file(new URL("../docker-compose.yml", import.meta.url)).text();
+    expect(compose).toContain("LUMA_BUILD_SHA: ${LUMA_BUILD_SHA:-unknown}");
+    expect(compose).toContain('LUMA_BUILD_SHA="$(git rev-parse HEAD)" docker compose up -d --build');
+    const dockerfile = await Bun.file(new URL("../Dockerfile", import.meta.url)).text();
+    expect(dockerfile).toContain("ARG LUMA_BUILD_SHA=unknown");
+    expect(dockerfile).toContain("ENV LUMA_BUILD_SHA_BAKED=${LUMA_BUILD_SHA}");
+  });
+  test("both endpoints report full baked SHA, ignoring stale runtime", async () => {
+    const full = "f7d01c823cb33e60a9c321b8456dcd5735c28ac8";
+    const prevBaked = process.env.LUMA_BUILD_SHA_BAKED;
+    const prev = process.env.LUMA_BUILD_SHA;
+    process.env.LUMA_BUILD_SHA_BAKED = full;
+    process.env.LUMA_BUILD_SHA = "88432e89569f";
+    process.env.NINEROUTER_API_KEY = "test-brain-key-value";
+    try {
+      const base = start({ password: "kata-sandi-uji" });
+      expect((await (await fetch(`${base}/healthz`)).json()).buildSha).toBe(full);
+      expect((await (await fetch(`${base}/readyz`)).json()).buildSha).toBe(full);
+    } finally {
+      if (prevBaked === undefined) delete process.env.LUMA_BUILD_SHA_BAKED;
+      else process.env.LUMA_BUILD_SHA_BAKED = prevBaked;
+      if (prev === undefined) delete process.env.LUMA_BUILD_SHA;
+      else process.env.LUMA_BUILD_SHA = prev;
+    }
+  });
   test("healthz carries marker without env leak", async () => {
     const prev = process.env.LUMA_BUILD_SHA;
     process.env.LUMA_BUILD_SHA = "leak-me-not";
