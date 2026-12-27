@@ -3,8 +3,12 @@
  *
  * Starts the relay in-process with the mock upstream and a dummy
  * local-only password, then captures fixed states with a headless
- * Chromium binary: login desktop 1440x900, login mobile 390x844, and
- * login desktop with prefers-reduced-motion forced. Viewport, state,
+ * Chromium binary: login desktop 1440x900, login mobile 390x844,
+ * login desktop with prefers-reduced-motion forced, and the opened
+ * workspace desktop/mobile. Workspace states use a second loopback
+ * relay with the dev-only gate disabled (gateDisabled + NODE_ENV=test,
+ * no password): the same disabled+authed path checkAuth() opens on,
+ * so shots prove workspace layout, not the login flow. Viewport, state,
  * and virtual-time budget are fixed; webfont CDN loading can still
  * vary pixels, so treat shots as state evidence, not pixel goldens.
  *
@@ -80,14 +84,36 @@ const server = createRelayServer({
 });
 const url = `http://127.0.0.1:${server.port}/`;
 
+// Workspace shots: second relay, gate disabled dev-only. All three
+// scope guards are required by createAuthGate (loopback bind +
+// NODE_ENV development/test + no password); accessPassword "" also
+// overrides any LUMA_ACCESS_PASSWORD in the environment. If the
+// disable were ever not honored the gate would fail closed and the
+// shots would show the setup notice instead of the workspace.
+const workspaceServer = createRelayServer({
+  port: 0,
+  hostname: "127.0.0.1",
+  allowedOrigins: "http://127.0.0.1",
+  upstream: new MockUpstreamConnector(),
+  log: () => {},
+  accessPassword: "",
+  gateDisabled: true,
+  nodeEnv: "test",
+  agentRunner: "mock",
+});
+const workspaceUrl = `http://127.0.0.1:${workspaceServer.port}/`;
+
 const states = [
-  { name: "login-desktop1440", size: "1440,900", extra: [] as string[] },
-  { name: "login-mobile390", size: "390,844", extra: [] as string[] },
+  { name: "login-desktop1440", size: "1440,900", extra: [] as string[], url },
+  { name: "login-mobile390", size: "390,844", extra: [] as string[], url },
   {
     name: "login-desktop1440-reduced-motion",
     size: "1440,900",
     extra: ["--force-prefers-reduced-motion"],
+    url,
   },
+  { name: "workspace-desktop1440", size: "1440,900", extra: [] as string[], url: workspaceUrl },
+  { name: "workspace-mobile390", size: "390,844", extra: [] as string[], url: workspaceUrl },
 ];
 
 // Async spawn is required: the relay runs in this same process, so a
@@ -127,7 +153,7 @@ try {
         `--window-size=${s.size}`,
         ...s.extra,
         `--screenshot=${file}`,
-        url,
+        s.url,
       ]);
       const fresh = existsSync(file) && statSync(file).size > 0;
       if (r.status !== 0 || !fresh) {
@@ -142,5 +168,6 @@ try {
   }
 } finally {
   await server.stop();
+  await workspaceServer.stop();
 }
 process.exit(failed ? 1 : 0);

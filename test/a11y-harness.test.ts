@@ -1,5 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { APP_PAGE_HTML } from "../src/app-page.ts";
+import { createRelayServer, type RelayServer } from "../src/server.ts";
+import { MockUpstreamConnector } from "../src/upstream.ts";
 
 /**
  * Automated a11y harness (zero-dep, CI-gated).
@@ -142,4 +145,54 @@ describe("a11y harness: WCAG contrast of theme tokens (>= 4.5)", () => {
       });
     }
   }
+});
+
+describe("a11y screenshots: workspace states (gate-disabled loopback)", () => {
+  const servers: RelayServer[] = [];
+  afterAll(async () => {
+    for (const s of servers) await s.stop();
+  });
+
+  function startWorkspaceRelay(nodeEnv: string) {
+    const server = createRelayServer({
+      port: 0,
+      hostname: "127.0.0.1",
+      allowedOrigins: "http://127.0.0.1",
+      upstream: new MockUpstreamConnector(),
+      log: () => {},
+      accessPassword: "",
+      gateDisabled: true,
+      nodeEnv,
+      agentRunner: "mock",
+    });
+    servers.push(server);
+    return `http://127.0.0.1:${server.port}`;
+  }
+
+  test("script captures workspace desktop+mobile with all gate-disable guards", () => {
+    const script = readFileSync(
+      new URL("../scripts/a11y-screenshots.ts", import.meta.url),
+      "utf8",
+    );
+    expect(script).toContain('name: "workspace-desktop1440"');
+    expect(script).toContain('name: "workspace-mobile390"');
+    expect(script).toContain("gateDisabled: true");
+    expect(script).toContain('nodeEnv: "test"');
+    expect(script).toContain('accessPassword: ""');
+    expect(script).toContain('hostname: "127.0.0.1"');
+  });
+
+  test("disabled+authed status is the path checkAuth opens workspace on", async () => {
+    const base = startWorkspaceRelay("test");
+    const res = await fetch(`${base}/api/auth/status`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ gate: "disabled", authed: true });
+  });
+
+  test("gate disable without NODE_ENV test fails closed (setup notice, not workspace)", async () => {
+    const base = startWorkspaceRelay("production");
+    const res = await fetch(`${base}/api/auth/status`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ gate: "not_configured", authed: false });
+  });
 });
